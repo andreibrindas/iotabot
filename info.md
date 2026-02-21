@@ -2,7 +2,7 @@
 
 ## The Idea
 
-A personal AI admin assistant that runs locally on your MacBook. You talk to a "big brain" model (Claude API), and when an action needs to happen — creating a reminder, completing a task, listing what's due — it hands off to a tiny fine-tuned model (Qwen 3 1.7B) that executes the exact calls. Fast, cheap, private.
+A personal AI admin assistant that runs locally on your MacBook. You talk to a "big brain" model via OpenRouter (any model: Claude, GPT, Gemma, etc.), and when an action needs to happen — creating a reminder, completing a task, listing what's due — it hands off to a tiny fine-tuned model (Qwen 3 1.7B) that executes the exact calls. Fast, cheap, private.
 
 **v1 scope: Apple Reminders only.** No calendar, no email, no ClickUp. Just reminders — proving the full pipeline works end-to-end before adding complexity.
 
@@ -38,8 +38,8 @@ A personal AI admin assistant that runs locally on your MacBook. You talk to a "
   ▼                ▼
 ┌──────────┐ ┌──────────────┐
 │ BIG BRAIN│ │ TINY AGENT   │
-│ Claude   │ │ Qwen 3 1.7B  │
-│ API      │ │ via Ollama   │
+│OpenRouter│ │ Qwen 3 1.7B  │
+│(any model│ │ via Ollama   │
 │          │ │ (Phase 3)    │
 └──────────┘ └──────┬───────┘
                     │
@@ -53,6 +53,7 @@ A personal AI admin assistant that runs locally on your MacBook. You talk to a "
 **Why this stack?**
 
 - **Bun** — Fast AF runtime, native TypeScript, built-in server, no webpack/vite needed
+- **OpenRouter** — Single API to test any model (Claude, GPT-4o, Gemma, etc.). OpenAI-compatible SDK, swap models via `MODEL_NAME` env var.
 - **AppleScript via child_process** — `Bun.spawn(["osascript", "-e", ...])` works perfectly
 - **Browser chat UI** — Zero framework. Plain HTML + vanilla JS + a WebSocket. Looks like ChatGPT, runs locally.
 - **No Electron** — Your browser IS the UI. Save Electron packaging hell for v3.
@@ -84,102 +85,118 @@ Use OpenAI-compatible function calling format (works with Claude API, Qwen 3, Ol
 ```typescript
 // src/tools/schemas.ts
 
-import type { Tool } from "@anthropic-ai/sdk/resources/messages";
+import type { ChatCompletionTool } from "openai/resources/chat/completions";
 
-export const toolSchemas: Tool[] = [
+export const toolSchemas: ChatCompletionTool[] = [
   {
-    name: "reminders_create",
-    description: "Create a new reminder in Apple Reminders",
-    input_schema: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "The reminder title" },
-        list_name: {
-          type: "string",
-          description:
-            "Reminders list name (e.g. 'Work', 'Personal'). Uses default list if omitted.",
+    type: "function",
+    function: {
+      name: "reminders_create",
+      description: "Create a new reminder in Apple Reminders",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "The reminder title" },
+          list_name: {
+            type: "string",
+            description:
+              "Reminders list name (e.g. 'Work', 'Personal'). Uses default list if omitted.",
+          },
+          due_date: {
+            type: "string",
+            description: "Due date in ISO 8601 format. Optional.",
+          },
+          notes: {
+            type: "string",
+            description: "Additional notes. Optional.",
+          },
+          priority: {
+            type: "number",
+            description: "1=high, 5=medium, 9=low, 0=none. Optional.",
+          },
         },
-        due_date: {
-          type: "string",
-          description: "Due date in ISO 8601 format. Optional.",
-        },
-        notes: {
-          type: "string",
-          description: "Additional notes. Optional.",
-        },
-        priority: {
-          type: "number",
-          description: "1=high, 5=medium, 9=low, 0=none. Optional.",
-        },
+        required: ["title"],
       },
-      required: ["title"],
     },
   },
   {
-    name: "reminders_get",
-    description:
-      "Get reminders from Apple Reminders, optionally filtered by list and completion status",
-    input_schema: {
-      type: "object",
-      properties: {
-        list_name: {
-          type: "string",
-          description: "Filter by list name. Returns all lists if omitted.",
+    type: "function",
+    function: {
+      name: "reminders_get",
+      description:
+        "Get reminders from Apple Reminders, optionally filtered by list and completion status",
+      parameters: {
+        type: "object",
+        properties: {
+          list_name: {
+            type: "string",
+            description: "Filter by list name. Returns all lists if omitted.",
+          },
+          completed: {
+            type: "boolean",
+            description:
+              "If true, return completed. If false, return incomplete. Defaults to false.",
+          },
         },
-        completed: {
-          type: "boolean",
-          description:
-            "If true, return completed. If false, return incomplete. Defaults to false.",
-        },
+        required: [],
       },
-      required: [],
     },
   },
   {
-    name: "reminders_complete",
-    description: "Mark a reminder as completed",
-    input_schema: {
-      type: "object",
-      properties: {
-        title: {
-          type: "string",
-          description: "Title of the reminder to complete (fuzzy match)",
+    type: "function",
+    function: {
+      name: "reminders_complete",
+      description: "Mark a reminder as completed",
+      parameters: {
+        type: "object",
+        properties: {
+          title: {
+            type: "string",
+            description: "Title of the reminder to complete (fuzzy match)",
+          },
         },
+        required: ["title"],
       },
-      required: ["title"],
     },
   },
   {
-    name: "reminders_update",
-    description: "Update an existing reminder's properties",
-    input_schema: {
-      type: "object",
-      properties: {
-        title: {
-          type: "string",
-          description: "Current title of the reminder to update (fuzzy match)",
+    type: "function",
+    function: {
+      name: "reminders_update",
+      description: "Update an existing reminder's properties",
+      parameters: {
+        type: "object",
+        properties: {
+          title: {
+            type: "string",
+            description:
+              "Current title of the reminder to update (fuzzy match)",
+          },
+          new_title: { type: "string", description: "New title. Optional." },
+          due_date: {
+            type: "string",
+            description: "New due date in ISO 8601. Optional.",
+          },
+          notes: { type: "string", description: "New notes. Optional." },
+          priority: {
+            type: "number",
+            description: "New priority (1/5/9/0). Optional.",
+          },
         },
-        new_title: { type: "string", description: "New title. Optional." },
-        due_date: {
-          type: "string",
-          description: "New due date in ISO 8601. Optional.",
-        },
-        notes: { type: "string", description: "New notes. Optional." },
-        priority: {
-          type: "number",
-          description: "New priority (1/5/9/0). Optional.",
-        },
+        required: ["title"],
       },
-      required: ["title"],
     },
   },
   {
-    name: "reminders_get_lists",
-    description: "Get all available reminder lists",
-    input_schema: {
-      type: "object",
-      properties: {},
-      required: [],
+    type: "function",
+    function: {
+      name: "reminders_get_lists",
+      description: "Get all available reminder lists",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
+      },
     },
   },
 ];
@@ -199,7 +216,7 @@ admin-agent/
 │   │   ├── apple-reminders.ts   # AppleScript wrapper
 │   │   └── executor.ts          # Maps tool calls → wrapper methods
 │   ├── llm/
-│   │   ├── big-brain.ts         # Claude API interface
+│   │   ├── big-brain.ts         # OpenRouter interface (OpenAI SDK)
 │   │   └── tiny-agent.ts        # Ollama interface (Phase 3)
 │   ├── logger.ts                # JSONL interaction logger
 │   └── types.ts                 # Shared types
@@ -209,6 +226,9 @@ admin-agent/
 │   └── chat.js                  # WebSocket client (vanilla JS)
 ├── logs/
 │   └── interactions.jsonl       # Logged interactions
+├── .env                         # API keys (git-ignored)
+├── .env.example                 # Template for .env
+├── .gitignore
 ├── package.json
 ├── tsconfig.json
 └── bunfig.toml
@@ -219,9 +239,38 @@ admin-agent/
 ```bash
 mkdir admin-agent && cd admin-agent
 bun init -y
-bun add @anthropic-ai/sdk
+bun add openai
 bun add -d @types/bun
 ```
+
+### Environment Variables
+
+Create a `.env` file (Bun loads it automatically):
+
+```bash
+# .env
+OPENROUTER_API_KEY=sk-or-v1-...
+MODEL_NAME=anthropic/claude-sonnet-4-20250514
+```
+
+Create `.env.example` (committed to git, no secrets):
+
+```bash
+# .env.example
+OPENROUTER_API_KEY=
+MODEL_NAME=anthropic/claude-sonnet-4-20250514
+```
+
+### .gitignore
+
+```
+node_modules/
+dist/
+logs/
+.env
+```
+
+### tsconfig.json
 
 ```jsonc
 // tsconfig.json
@@ -257,6 +306,7 @@ interface ReminderResult {
 
 interface RemindersListResult {
   reminders: Array<{
+    list: string;
     title: string;
     due_date: string;
     priority: string;
@@ -345,24 +395,46 @@ export async function remindersGet(args: {
   list_name?: string;
   completed?: boolean;
 }): Promise<RemindersListResult> {
-  const source = args.list_name
-    ? `list "${esc(args.list_name)}"`
-    : "default list";
   const completedFilter = args.completed ? "true" : "false";
 
-  const script = `
+  // If list_name is provided, query that list only.
+  // If omitted, iterate ALL lists and include the list name per reminder.
+  const script = args.list_name
+    ? `
     tell application "Reminders"
       set output to ""
-      set theReminders to (reminders in ${source} ¬
+      set theReminders to (reminders in list "${esc(args.list_name)}" ¬
         whose completed is ${completedFilter})
       repeat with r in theReminders
         set dueStr to ""
         try
           set dueStr to due date of r as string
         end try
-        set output to output & name of r & "|" ¬
+        set output to output & "${esc(args.list_name)}" & "|" ¬
+          & name of r & "|" ¬
           & dueStr & "|" ¬
           & priority of r & linefeed
+      end repeat
+      return output
+    end tell
+  `
+    : `
+    tell application "Reminders"
+      set output to ""
+      repeat with l in lists
+        set listName to name of l
+        set theReminders to (reminders in l ¬
+          whose completed is ${completedFilter})
+        repeat with r in theReminders
+          set dueStr to ""
+          try
+            set dueStr to due date of r as string
+          end try
+          set output to output & listName & "|" ¬
+            & name of r & "|" ¬
+            & dueStr & "|" ¬
+            & priority of r & linefeed
+        end repeat
       end repeat
       return output
     end tell
@@ -373,8 +445,10 @@ export async function remindersGet(args: {
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => {
-      const [title = "", due_date = "", priority = ""] = line.split("|");
+      const [list = "", title = "", due_date = "", priority = ""] =
+        line.split("|");
       return {
+        list: list.trim(),
         title: title.trim(),
         due_date: due_date.trim(),
         priority: priority.trim(),
@@ -387,9 +461,48 @@ export async function remindersGet(args: {
 export async function remindersComplete(args: {
   title: string;
 }): Promise<ReminderResult> {
-  const script = `
+  // Step 1: Fetch all incomplete reminder names via AppleScript
+  const fetchScript = `
     tell application "Reminders"
-      set theReminders to (reminders whose name contains "${esc(args.title)}" ¬
+      set output to ""
+      repeat with l in lists
+        set theReminders to (reminders in l whose completed is false)
+        repeat with r in theReminders
+          set output to output & name of r & linefeed
+        end repeat
+      end repeat
+      return output
+    end tell
+  `;
+
+  const allNames = (await runAppleScript(fetchScript))
+    .split("\n")
+    .filter((n) => n.trim());
+
+  // Step 2: Case-insensitive fuzzy match in TypeScript
+  const query = args.title.toLowerCase();
+  const matches = allNames.filter((n) =>
+    n.toLowerCase().includes(query),
+  );
+
+  if (matches.length === 0) {
+    return {
+      status: "error",
+      message: `No incomplete reminder matching '${args.title}'`,
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      status: "error",
+      message: `Multiple reminders match '${args.title}': ${matches.join(", ")}. Be more specific.`,
+    };
+  }
+
+  // Step 3: Complete the exact match
+  const exactName = matches[0];
+  const completeScript = `
+    tell application "Reminders"
+      set theReminders to (reminders whose name is "${esc(exactName)}" ¬
         and completed is false)
       if (count of theReminders) > 0 then
         set completed of item 1 of theReminders to true
@@ -400,7 +513,7 @@ export async function remindersComplete(args: {
     end tell
   `;
 
-  const result = await runAppleScript(script);
+  const result = await runAppleScript(completeScript);
   if (result === "NOT_FOUND") {
     return {
       status: "error",
@@ -417,6 +530,42 @@ export async function remindersUpdate(args: {
   notes?: string;
   priority?: number;
 }): Promise<ReminderResult> {
+  // Step 1: Fetch all incomplete reminder names via AppleScript
+  const fetchScript = `
+    tell application "Reminders"
+      set output to ""
+      repeat with l in lists
+        set theReminders to (reminders in l whose completed is false)
+        repeat with r in theReminders
+          set output to output & name of r & linefeed
+        end repeat
+      end repeat
+      return output
+    end tell
+  `;
+
+  const allNames = (await runAppleScript(fetchScript))
+    .split("\n")
+    .filter((n) => n.trim());
+
+  // Step 2: Case-insensitive fuzzy match in TypeScript
+  const query = args.title.toLowerCase();
+  const matches = allNames.filter((n) =>
+    n.toLowerCase().includes(query),
+  );
+
+  if (matches.length === 0) {
+    return { status: "error", message: `No reminder matching '${args.title}'` };
+  }
+  if (matches.length > 1) {
+    return {
+      status: "error",
+      message: `Multiple reminders match '${args.title}': ${matches.join(", ")}. Be more specific.`,
+    };
+  }
+
+  // Step 3: Apply updates to the exact match
+  const exactName = matches[0];
   const updates: string[] = [];
   if (args.new_title)
     updates.push(`set name of target to "${esc(args.new_title)}"`);
@@ -428,9 +577,9 @@ export async function remindersUpdate(args: {
     updates.push(`set due date of target to date "${dateStr}"`);
   }
 
-  const script = `
+  const updateScript = `
     tell application "Reminders"
-      set theReminders to (reminders whose name contains "${esc(args.title)}" ¬
+      set theReminders to (reminders whose name is "${esc(exactName)}" ¬
         and completed is false)
       if (count of theReminders) > 0 then
         set target to item 1 of theReminders
@@ -442,7 +591,7 @@ export async function remindersUpdate(args: {
     end tell
   `;
 
-  const result = await runAppleScript(script);
+  const result = await runAppleScript(updateScript);
   if (result === "NOT_FOUND") {
     return { status: "error", message: `No reminder matching '${args.title}'` };
   }
@@ -505,19 +654,18 @@ export async function executeTool(
 }
 ```
 
-### 2c. Big Brain (Claude API)
+### 2c. Big Brain (OpenRouter via OpenAI SDK)
 
 ```typescript
 // src/llm/big-brain.ts
 
-import Anthropic from "@anthropic-ai/sdk";
+import OpenAI from "openai";
 import { toolSchemas } from "../tools/schemas";
 import type {
-  MessageParam,
-  ContentBlock,
-  ToolUseBlock,
-  ToolResultBlockParam,
-} from "@anthropic-ai/sdk/resources/messages";
+  ChatCompletionMessageParam,
+  ChatCompletionMessage,
+  ChatCompletionMessageToolCall,
+} from "openai/resources/chat/completions";
 
 const SYSTEM_PROMPT = `You are a personal admin assistant that manages Apple Reminders.
 When the user asks you to do something actionable, use the provided tools.
@@ -526,42 +674,53 @@ The user's timezone is Europe/Bucharest (EET/EEST).
 You can only manage reminders — if asked about anything else, say so politely.`;
 
 export class BigBrain {
-  private client: Anthropic;
+  private client: OpenAI;
   private model: string;
 
-  constructor(model = "claude-sonnet-4-20250514") {
-    this.client = new Anthropic();
+  constructor(
+    model = process.env.MODEL_NAME ?? "anthropic/claude-sonnet-4-20250514",
+  ) {
+    this.client = new OpenAI({
+      baseURL: "https://openrouter.ai/api/v1",
+      apiKey: process.env.OPENROUTER_API_KEY,
+    });
     this.model = model;
   }
 
-  async chat(messages: MessageParam[]) {
-    return this.client.messages.create({
+  async chat(messages: ChatCompletionMessageParam[]) {
+    // Prepend system prompt as first message
+    const fullMessages: ChatCompletionMessageParam[] = [
+      { role: "system", content: SYSTEM_PROMPT },
+      ...messages,
+    ];
+
+    return this.client.chat.completions.create({
       model: this.model,
       max_tokens: 1024,
-      system: SYSTEM_PROMPT,
-      messages,
+      messages: fullMessages,
       tools: toolSchemas,
     });
   }
 
-  /** Extract tool use blocks from a response */
-  static getToolCalls(content: ContentBlock[]): ToolUseBlock[] {
-    return content.filter(
-      (block): block is ToolUseBlock => block.type === "tool_use",
-    );
+  /** Extract tool calls from a response message */
+  static getToolCalls(
+    message: ChatCompletionMessage,
+  ): ChatCompletionMessageToolCall[] {
+    return message.tool_calls ?? [];
   }
 
-  /** Extract text from a response */
-  static getText(content: ContentBlock[]): string {
-    return content
-      .filter((block) => block.type === "text")
-      .map((block) => (block as any).text)
-      .join("");
+  /** Extract text content from a response message */
+  static getText(message: ChatCompletionMessage): string {
+    return message.content ?? "";
   }
 }
 ```
 
-### 2d. Orchestrator
+### 2d. Orchestrator (with tool-chaining loop)
+
+The orchestrator uses a `while` loop so the model can make multiple tool calls
+in sequence. For example, "add to my Work list" might cause the model to first
+call `reminders_get_lists` to verify the list exists, then call `reminders_create`.
 
 ```typescript
 // src/orchestrator.ts
@@ -569,69 +728,69 @@ export class BigBrain {
 import { BigBrain } from "./llm/big-brain";
 import { executeTool } from "./tools/executor";
 import { logInteraction } from "./logger";
-import type {
-  MessageParam,
-  ToolResultBlockParam,
-} from "@anthropic-ai/sdk/resources/messages";
+import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 
+const MAX_ITERATIONS = 10;
 const brain = new BigBrain();
 
 export async function handleMessage(
   userInput: string,
-  conversationHistory: MessageParam[],
+  conversationHistory: ChatCompletionMessageParam[],
 ): Promise<string> {
   // Add user message
   conversationHistory.push({ role: "user", content: userInput });
 
-  // Step 1: Ask Big Brain
-  let response = await brain.chat(conversationHistory);
+  const allToolResults: Array<{ name: string; args: any; result: any }> = [];
+  let iterations = 0;
 
-  // Add assistant response to history
-  conversationHistory.push({ role: "assistant", content: response.content });
+  // Tool-chaining loop: keep calling the model until it responds with no tool calls
+  while (iterations < MAX_ITERATIONS) {
+    iterations++;
 
-  const toolCalls = BigBrain.getToolCalls(response.content);
-  const toolResults: Array<{ name: string; args: any; result: any }> = [];
+    const response = await brain.chat(conversationHistory);
+    const message = response.choices[0].message;
 
-  // Step 2: If tool calls, execute them and feed results back
-  if (toolCalls.length > 0) {
-    const toolResultBlocks: ToolResultBlockParam[] = [];
+    // Add assistant message to history (including any tool_calls)
+    conversationHistory.push(message);
 
+    const toolCalls = BigBrain.getToolCalls(message);
+
+    // No tool calls → model is done, return the text response
+    if (toolCalls.length === 0) {
+      const finalText = BigBrain.getText(message);
+
+      await logInteraction({
+        timestamp: new Date().toISOString(),
+        user_input: userInput,
+        tool_calls: allToolResults,
+        final_response: finalText,
+      });
+
+      return finalText;
+    }
+
+    // Execute each tool call and feed results back
     for (const toolCall of toolCalls) {
-      const result = await executeTool(
-        toolCall.name,
-        toolCall.input as Record<string, unknown>,
-      );
+      const args = JSON.parse(toolCall.function.arguments);
+      const result = await executeTool(toolCall.function.name, args);
 
-      toolResults.push({
-        name: toolCall.name,
-        args: toolCall.input,
+      allToolResults.push({
+        name: toolCall.function.name,
+        args,
         result,
       });
 
-      toolResultBlocks.push({
-        type: "tool_result",
-        tool_use_id: toolCall.id,
+      // OpenAI tool result format
+      conversationHistory.push({
+        role: "tool",
+        tool_call_id: toolCall.id,
         content: JSON.stringify(result),
       });
     }
-
-    // Feed tool results back
-    conversationHistory.push({ role: "user", content: toolResultBlocks });
-    response = await brain.chat(conversationHistory);
-    conversationHistory.push({ role: "assistant", content: response.content });
   }
 
-  const finalText = BigBrain.getText(response.content);
-
-  // Log everything
-  await logInteraction({
-    timestamp: new Date().toISOString(),
-    user_input: userInput,
-    tool_calls: toolResults,
-    final_response: finalText,
-  });
-
-  return finalText;
+  // Safety fallback if max iterations exceeded
+  return "I'm having trouble completing this request — too many steps. Please try a simpler request.";
 }
 ```
 
@@ -663,13 +822,16 @@ export async function logInteraction(entry: {
 // src/index.ts
 
 import { handleMessage } from "./orchestrator";
-import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
+import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { join } from "path";
 
 const UI_DIR = join(import.meta.dir, "..", "ui");
 
 // Per-connection conversation history
-const sessions = new Map<string, MessageParam[]>();
+const sessions = new Map<string, ChatCompletionMessageParam[]>();
+
+// Track sessions currently processing a request
+const processing = new Set<string>();
 
 const server = Bun.serve({
   port: 3000,
@@ -710,11 +872,23 @@ const server = Bun.serve({
 
     async message(ws, message) {
       const { sessionId } = ws.data as { sessionId: string };
-      const history = sessions.get(sessionId) ?? [];
       const userInput = String(message);
 
+      // Reject if already processing a message for this session
+      if (processing.has(sessionId)) {
+        ws.send(
+          JSON.stringify({
+            type: "error",
+            text: "Still processing your previous message — please wait.",
+          }),
+        );
+        return;
+      }
+
+      const history = sessions.get(sessionId) ?? [];
       console.log(`[${sessionId.slice(0, 8)}] User: ${userInput}`);
 
+      processing.add(sessionId);
       try {
         const response = await handleMessage(userInput, history);
         ws.send(JSON.stringify({ type: "response", text: response }));
@@ -726,18 +900,21 @@ const server = Bun.serve({
             text: `Something went wrong: ${String(err)}`,
           }),
         );
+      } finally {
+        processing.delete(sessionId);
       }
     },
 
     close(ws) {
       const { sessionId } = ws.data as { sessionId: string };
       sessions.delete(sessionId);
+      processing.delete(sessionId);
       console.log(`[${sessionId.slice(0, 8)}] Disconnected`);
     },
   },
 });
 
-console.log(`🧠 Admin Agent running at http://localhost:${server.port}`);
+console.log(`Admin Agent running at http://localhost:${server.port}`);
 ```
 
 ### 2g. Chat UI
@@ -918,7 +1095,9 @@ const messages = document.getElementById("messages");
 const form = document.getElementById("input-form");
 const input = document.getElementById("input");
 
-const ws = new WebSocket(`ws://${location.host}/ws`);
+let ws;
+let reconnectDelay = 1000; // Start at 1s
+const MAX_RECONNECT_DELAY = 30000; // Cap at 30s
 
 function addMessage(text, type = "agent") {
   const div = document.createElement("div");
@@ -929,28 +1108,45 @@ function addMessage(text, type = "agent") {
   return div;
 }
 
-ws.onopen = () => {
-  addMessage("Connected. What can I help you with?", "agent");
-};
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
 
-ws.onmessage = (event) => {
-  // Remove thinking indicator
-  const thinking = messages.querySelector(".thinking");
-  if (thinking) thinking.remove();
+  ws.onopen = () => {
+    reconnectDelay = 1000; // Reset backoff on success
+    addMessage("Connected. What can I help you with?", "agent");
+  };
 
-  const data = JSON.parse(event.data);
-  addMessage(data.text, data.type === "error" ? "error" : "agent");
-  input.disabled = false;
-  input.focus();
-};
+  ws.onmessage = (event) => {
+    // Remove thinking indicator
+    const thinking = messages.querySelector(".thinking");
+    if (thinking) thinking.remove();
 
-ws.onerror = () => addMessage("Connection error.", "error");
-ws.onclose = () => addMessage("Disconnected.", "error");
+    const data = JSON.parse(event.data);
+    addMessage(data.text, data.type === "error" ? "error" : "agent");
+    input.disabled = false;
+    input.focus();
+  };
+
+  ws.onerror = () => addMessage("Connection error.", "error");
+
+  ws.onclose = () => {
+    addMessage(
+      `Disconnected. Reconnecting in ${reconnectDelay / 1000}s...`,
+      "error",
+    );
+    setTimeout(() => {
+      reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
+      connect();
+    }, reconnectDelay);
+  };
+}
+
+connect();
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
   const text = input.value.trim();
-  if (!text || ws.readyState !== WebSocket.OPEN) return;
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
 
   addMessage(text, "user");
   ws.send(text);
@@ -965,8 +1161,11 @@ form.addEventListener("submit", (e) => {
 ### 2h. Run It
 
 ```bash
-# Make sure ANTHROPIC_API_KEY is set
-export ANTHROPIC_API_KEY="sk-ant-..."
+# Create .env with your OpenRouter API key (Bun loads .env automatically)
+cat > .env << 'EOF'
+OPENROUTER_API_KEY=sk-or-v1-...
+MODEL_NAME=anthropic/claude-sonnet-4-20250514
+EOF
 
 # Start the server
 bun run src/index.ts
@@ -975,7 +1174,7 @@ bun run src/index.ts
 open http://localhost:3000
 ```
 
-That's it. You should now be able to chat with your agent and have it create/list/complete reminders in Apple Reminders.
+That's it. You should now be able to chat with your agent and have it create/list/complete reminders in Apple Reminders. To try a different model, just change `MODEL_NAME` in `.env` (e.g. `openai/gpt-4o`, `google/gemma-3-12b-it`).
 
 ---
 
@@ -992,8 +1191,13 @@ ollama pull qwen3:1.7b
 
 ### 3b. Tiny Agent Interface
 
+Our tool schemas are already in OpenAI function-calling format, which Ollama
+supports natively — no conversion needed.
+
 ```typescript
 // src/llm/tiny-agent.ts
+
+import type { ChatCompletionTool } from "openai/resources/chat/completions";
 
 interface OllamaChatResponse {
   message: {
@@ -1019,7 +1223,7 @@ export class TinyAgent {
 
   async resolve(
     userMessage: string,
-    tools: any[],
+    tools: ChatCompletionTool[],
   ): Promise<{
     toolName: string | null;
     args: Record<string, unknown>;
@@ -1055,6 +1259,9 @@ export class TinyAgent {
 ```
 
 ### 3c. Benchmark the Base Model
+
+The benchmark passes our OpenAI-format `toolSchemas` directly — they work
+with both Ollama and OpenRouter without any conversion.
 
 ```typescript
 // benchmark/run.ts
@@ -1237,14 +1444,18 @@ Candidates:
 
 ## Quick Start Checklist
 
-- [ ] `bun init`, install `@anthropic-ai/sdk`
-- [ ] Create `src/tools/schemas.ts`
+- [ ] `bun init`, install `openai` SDK
+- [ ] Create `.env` with `OPENROUTER_API_KEY` and `MODEL_NAME`
+- [ ] Create `.env.example` (committed, no secrets)
+- [ ] Create `.gitignore` (`node_modules/`, `dist/`, `logs/`, `.env`)
+- [ ] Create `src/tools/schemas.ts` (OpenAI function-calling format)
 - [ ] Build `src/tools/apple-reminders.ts` (AppleScript wrapper)
 - [ ] Test each tool manually: `bun run src/tools/apple-reminders.ts`
-- [ ] Build orchestrator + WebSocket server
-- [ ] Build chat UI (HTML + CSS + JS)
-- [ ] Set `OPENROUTER_KEY`, run `bun run src/index.ts`
-- [ ] Open `http://localhost:3000`, test full loop
+- [ ] Build orchestrator with tool-chaining loop
+- [ ] Build WebSocket server with concurrency protection
+- [ ] Build chat UI with reconnection (HTML + CSS + JS)
+- [ ] Run `bun run src/index.ts`, open `http://localhost:3000`
+- [ ] Test multi-step scenario: "add to Work list" (should chain `get_lists` then `create`)
 - [ ] Use it daily for 1-2 weeks, log everything
 - [ ] Install Ollama, pull Qwen 3 1.7B
 - [ ] Write 50-100 test cases, run benchmark
@@ -1253,4 +1464,4 @@ Candidates:
 - [ ] Export GGUF, deploy to Ollama
 - [ ] Re-benchmark, iterate
 - [ ] Swap Tiny Agent into orchestrator
-- [ ] 🎉 v1 complete — expand to more tools
+- [ ] v1 complete — expand to more tools
