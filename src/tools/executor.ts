@@ -4,6 +4,10 @@ import {
   remindersComplete,
   remindersUpdate,
   remindersGetLists,
+  remindersCreateList,
+  remindersDelete,
+  remindersMove,
+  remindersDeleteList,
 } from "./apple-reminders";
 
 type ToolFn = (args: any) => Promise<any>;
@@ -14,6 +18,10 @@ const toolMap: Record<string, ToolFn> = {
   reminders_complete: remindersComplete,
   reminders_update: remindersUpdate,
   reminders_get_lists: remindersGetLists,
+  reminders_create_list: remindersCreateList,
+  reminders_delete: remindersDelete,
+  reminders_move: remindersMove,
+  reminders_delete_list: remindersDeleteList,
 };
 
 export async function executeTool(

@@ -22,5 +22,37 @@
   {
     "input": "How's the weather today?",
     "expected_tool": null
+  },
+  {
+    "input": "Create a list called HomeLab",
+    "expected_tool": "reminders_create_list"
+  },
+  {
+    "input": "Make a new Shopping list",
+    "expected_tool": "reminders_create_list"
+  },
+  {
+    "input": "Delete the clean server reminder",
+    "expected_tool": "reminders_delete"
+  },
+  {
+    "input": "Delete the dentist appointment reminder",
+    "expected_tool": "reminders_delete"
+  },
+  {
+    "input": "Move clean server to the Work list",
+    "expected_tool": "reminders_move"
+  },
+  {
+    "input": "Move the grocery reminder to my Personal list",
+    "expected_tool": "reminders_move"
+  },
+  {
+    "input": "Delete the HomeLab list",
+    "expected_tool": "reminders_delete_list"
+  },
+  {
+    "input": "Remove my old Shopping list",
+    "expected_tool": "reminders_delete_list"
   }
 ]

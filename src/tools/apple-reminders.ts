@@ -10,6 +10,7 @@ interface RemindersListResult {
     title: string;
     due_date: string;
     priority: string;
+    notes: string;
   }>;
   count: number;
 }
@@ -52,6 +53,47 @@ function formatDateForAppleScript(isoDate: string): string {
 // Escape double quotes in strings for AppleScript
 function esc(str: string): string {
   return str.replace(/"/g, '\\"');
+}
+
+// Shared fuzzy-match helper: fetches all incomplete reminder names and returns
+// either the single match or an error ReminderResult.
+async function fuzzyMatchReminder(
+  query: string,
+): Promise<{ match: string } | ReminderResult> {
+  const fetchScript = `
+    tell application "Reminders"
+      set output to ""
+      repeat with l in lists
+        set theReminders to (reminders in l whose completed is false)
+        repeat with r in theReminders
+          set output to output & name of r & linefeed
+        end repeat
+      end repeat
+      return output
+    end tell
+  `;
+
+  const allNames = (await runAppleScript(fetchScript))
+    .split("\n")
+    .filter((n) => n.trim());
+
+  const q = query.toLowerCase();
+  const matches = allNames.filter((n) => n.toLowerCase().includes(q));
+
+  if (matches.length === 0) {
+    return {
+      status: "error",
+      message: `No incomplete reminder matching '${query}'`,
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      status: "error",
+      message: `Multiple reminders match '${query}': ${matches.join(", ")}. Be more specific.`,
+    };
+  }
+
+  return { match: matches[0]! };
 }
 
 export async function remindersCreate(args: {
@@ -108,10 +150,15 @@ export async function remindersGet(args: {
         try
           set dueStr to due date of r as string
         end try
+        set notesStr to ""
+        try
+          set notesStr to body of r
+        end try
         set output to output & "${esc(args.list_name)}" & "|" \u00ac
           & name of r & "|" \u00ac
           & dueStr & "|" \u00ac
-          & priority of r & linefeed
+          & priority of r & "|" \u00ac
+          & notesStr & linefeed
       end repeat
       return output
     end tell
@@ -128,10 +175,15 @@ export async function remindersGet(args: {
           try
             set dueStr to due date of r as string
           end try
+          set notesStr to ""
+          try
+            set notesStr to body of r
+          end try
           set output to output & listName & "|" \u00ac
             & name of r & "|" \u00ac
             & dueStr & "|" \u00ac
-            & priority of r & linefeed
+            & priority of r & "|" \u00ac
+            & notesStr & linefeed
         end repeat
       end repeat
       return output
@@ -143,13 +195,14 @@ export async function remindersGet(args: {
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => {
-      const [list = "", title = "", due_date = "", priority = ""] =
+      const [list = "", title = "", due_date = "", priority = "", notes = ""] =
         line.split("|");
       return {
         list: list.trim(),
         title: title.trim(),
         due_date: due_date.trim(),
         priority: priority.trim(),
+        notes: notes.trim(),
       };
     });
 
@@ -159,45 +212,10 @@ export async function remindersGet(args: {
 export async function remindersComplete(args: {
   title: string;
 }): Promise<ReminderResult> {
-  // Step 1: Fetch all incomplete reminder names via AppleScript
-  const fetchScript = `
-    tell application "Reminders"
-      set output to ""
-      repeat with l in lists
-        set theReminders to (reminders in l whose completed is false)
-        repeat with r in theReminders
-          set output to output & name of r & linefeed
-        end repeat
-      end repeat
-      return output
-    end tell
-  `;
+  const result = await fuzzyMatchReminder(args.title);
+  if (!("match" in result)) return result;
 
-  const allNames = (await runAppleScript(fetchScript))
-    .split("\n")
-    .filter((n) => n.trim());
-
-  // Step 2: Case-insensitive fuzzy match in TypeScript
-  const query = args.title.toLowerCase();
-  const matches = allNames.filter((n) =>
-    n.toLowerCase().includes(query),
-  );
-
-  if (matches.length === 0) {
-    return {
-      status: "error",
-      message: `No incomplete reminder matching '${args.title}'`,
-    };
-  }
-  if (matches.length > 1) {
-    return {
-      status: "error",
-      message: `Multiple reminders match '${args.title}': ${matches.join(", ")}. Be more specific.`,
-    };
-  }
-
-  // Step 3: Complete the exact match
-  const exactName = matches[0]!;
+  const exactName = result.match;
   const completeScript = `
     tell application "Reminders"
       set theReminders to (reminders whose name is "${esc(exactName)}" \u00ac
@@ -211,14 +229,14 @@ export async function remindersComplete(args: {
     end tell
   `;
 
-  const result = await runAppleScript(completeScript);
-  if (result === "NOT_FOUND") {
+  const name = await runAppleScript(completeScript);
+  if (name === "NOT_FOUND") {
     return {
       status: "error",
       message: `No incomplete reminder matching '${args.title}'`,
     };
   }
-  return { status: "completed", title: result };
+  return { status: "completed", title: name };
 }
 
 export async function remindersUpdate(args: {
@@ -228,42 +246,10 @@ export async function remindersUpdate(args: {
   notes?: string;
   priority?: number;
 }): Promise<ReminderResult> {
-  // Step 1: Fetch all incomplete reminder names via AppleScript
-  const fetchScript = `
-    tell application "Reminders"
-      set output to ""
-      repeat with l in lists
-        set theReminders to (reminders in l whose completed is false)
-        repeat with r in theReminders
-          set output to output & name of r & linefeed
-        end repeat
-      end repeat
-      return output
-    end tell
-  `;
+  const result = await fuzzyMatchReminder(args.title);
+  if (!("match" in result)) return result;
 
-  const allNames = (await runAppleScript(fetchScript))
-    .split("\n")
-    .filter((n) => n.trim());
-
-  // Step 2: Case-insensitive fuzzy match in TypeScript
-  const query = args.title.toLowerCase();
-  const matches = allNames.filter((n) =>
-    n.toLowerCase().includes(query),
-  );
-
-  if (matches.length === 0) {
-    return { status: "error", message: `No reminder matching '${args.title}'` };
-  }
-  if (matches.length > 1) {
-    return {
-      status: "error",
-      message: `Multiple reminders match '${args.title}': ${matches.join(", ")}. Be more specific.`,
-    };
-  }
-
-  // Step 3: Apply updates to the exact match
-  const exactName = matches[0]!;
+  const exactName = result.match;
   const updates: string[] = [];
   if (args.new_title)
     updates.push(`set name of target to "${esc(args.new_title)}"`);
@@ -289,11 +275,11 @@ export async function remindersUpdate(args: {
     end tell
   `;
 
-  const result = await runAppleScript(updateScript);
-  if (result === "NOT_FOUND") {
+  const name = await runAppleScript(updateScript);
+  if (name === "NOT_FOUND") {
     return { status: "error", message: `No reminder matching '${args.title}'` };
   }
-  return { status: "updated", title: result };
+  return { status: "updated", title: name };
 }
 
 export async function remindersGetLists(): Promise<ListsResult> {
@@ -310,4 +296,156 @@ export async function remindersGetLists(): Promise<ListsResult> {
   const result = await runAppleScript(script);
   const lists = result.split("\n").filter((l) => l.trim());
   return { lists };
+}
+
+export async function remindersCreateList(args: {
+  name: string;
+}): Promise<ReminderResult> {
+  const { lists } = await remindersGetLists();
+  const duplicate = lists.find(
+    (l) => l.toLowerCase() === args.name.toLowerCase(),
+  );
+  if (duplicate) {
+    return {
+      status: "error",
+      message: `A list named '${duplicate}' already exists`,
+    };
+  }
+
+  const script = `
+    tell application "Reminders"
+      make new list with properties {name:"${esc(args.name)}"}
+      return "${esc(args.name)}"
+    end tell
+  `;
+
+  const result = await runAppleScript(script);
+  return { status: "created", title: result };
+}
+
+export async function remindersDelete(args: {
+  title: string;
+}): Promise<ReminderResult> {
+  const result = await fuzzyMatchReminder(args.title);
+  if (!("match" in result)) return result;
+
+  const exactName = result.match;
+  const deleteScript = `
+    tell application "Reminders"
+      set theReminders to (reminders whose name is "${esc(exactName)}" \u00ac
+        and completed is false)
+      if (count of theReminders) > 0 then
+        set theName to name of item 1 of theReminders
+        delete item 1 of theReminders
+        return theName
+      else
+        return "NOT_FOUND"
+      end if
+    end tell
+  `;
+
+  const name = await runAppleScript(deleteScript);
+  if (name === "NOT_FOUND") {
+    return {
+      status: "error",
+      message: `No incomplete reminder matching '${args.title}'`,
+    };
+  }
+  return { status: "deleted", title: name };
+}
+
+export async function remindersMove(args: {
+  title: string;
+  to_list: string;
+}): Promise<ReminderResult> {
+  // Validate target list exists
+  const { lists } = await remindersGetLists();
+  const targetList = lists.find(
+    (l) => l.toLowerCase() === args.to_list.toLowerCase(),
+  );
+  if (!targetList) {
+    return {
+      status: "error",
+      message: `List '${args.to_list}' not found. Available lists: ${lists.join(", ")}`,
+    };
+  }
+
+  // Fuzzy match the reminder
+  const result = await fuzzyMatchReminder(args.title);
+  if (!("match" in result)) return result;
+
+  const exactName = result.match;
+  const moveScript = `
+    tell application "Reminders"
+      set theReminders to (reminders whose name is "${esc(exactName)}" \u00ac
+        and completed is false)
+      if (count of theReminders) > 0 then
+        move item 1 of theReminders to list "${esc(targetList)}"
+        return name of item 1 of theReminders
+      else
+        return "NOT_FOUND"
+      end if
+    end tell
+  `;
+
+  const name = await runAppleScript(moveScript);
+  if (name === "NOT_FOUND") {
+    return {
+      status: "error",
+      message: `No incomplete reminder matching '${args.title}'`,
+    };
+  }
+  return { status: "moved", title: name, message: `Moved to '${targetList}'` };
+}
+
+export async function remindersDeleteList(args: {
+  name: string;
+}): Promise<ReminderResult> {
+  // Validate list exists
+  const { lists } = await remindersGetLists();
+  const targetList = lists.find(
+    (l) => l.toLowerCase() === args.name.toLowerCase(),
+  );
+  if (!targetList) {
+    return {
+      status: "error",
+      message: `List '${args.name}' not found. Available lists: ${lists.join(", ")}`,
+    };
+  }
+
+  // Count reminders in the list for the warning message
+  const countScript = `
+    tell application "Reminders"
+      return count of reminders in list "${esc(targetList)}"
+    end tell
+  `;
+  const countStr = await runAppleScript(countScript);
+  const count = parseInt(countStr, 10) || 0;
+
+  const deleteScript = `
+    tell application "Reminders"
+      try
+        delete list "${esc(targetList)}"
+        return "OK"
+      on error errMsg
+        return "ERROR:" & errMsg
+      end try
+    end tell
+  `;
+
+  const result = await runAppleScript(deleteScript);
+  if (result.startsWith("ERROR:")) {
+    return {
+      status: "error",
+      message: `Failed to delete list '${targetList}': ${result.slice(6)}`,
+    };
+  }
+
+  const warning =
+    count > 0 ? ` (${count} reminder${count === 1 ? "" : "s"} deleted)` : "";
+  return {
+    status: "deleted",
+    title: targetList,
+    message: `List '${targetList}' deleted${warning}`,
+  };
 }

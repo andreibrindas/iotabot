@@ -112,4 +112,79 @@ export const toolSchemas: ChatCompletionTool[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "reminders_create_list",
+      description: "Create a new reminder list in Apple Reminders",
+      parameters: {
+        type: "object",
+        properties: {
+          name: {
+            type: "string",
+            description: "Name for the new list",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reminders_delete",
+      description:
+        "Delete a reminder by title (fuzzy match, incomplete reminders only)",
+      parameters: {
+        type: "object",
+        properties: {
+          title: {
+            type: "string",
+            description: "Title of the reminder to delete (fuzzy match)",
+          },
+        },
+        required: ["title"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reminders_move",
+      description: "Move a reminder to a different list",
+      parameters: {
+        type: "object",
+        properties: {
+          title: {
+            type: "string",
+            description:
+              "Title of the reminder to move (fuzzy match)",
+          },
+          to_list: {
+            type: "string",
+            description: "Name of the target list to move the reminder to",
+          },
+        },
+        required: ["title", "to_list"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reminders_delete_list",
+      description:
+        "Delete a reminder list. WARNING: all reminders in the list will be permanently deleted.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: {
+            type: "string",
+            description: "Name of the list to delete",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
 ];
