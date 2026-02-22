@@ -20,7 +20,6 @@ function connect() {
 
   ws.onopen = () => {
     reconnectDelay = 1000;
-    addMessage("Connected. What can I help you with?", "agent");
   };
 
   ws.onmessage = (event) => {
