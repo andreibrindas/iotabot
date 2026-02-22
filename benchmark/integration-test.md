@@ -2,7 +2,7 @@
 
 You are running an integration test suite for a personal assistant app that manages Apple Reminders via natural language over WebSocket.
 
-**Your job:** Send natural language prompts to the running app, verify each action actually happened, record results, and write a summary.
+**Your job:** Generate fresh, varied natural language prompts, send them to the running app, verify each action actually happened, record results, and write a summary.
 
 ## Important Rules
 
@@ -10,7 +10,30 @@ You are running an integration test suite for a personal assistant app that mana
 - All test lists MUST use the prefix `IntTest_` to avoid touching real user data
 - You MUST clean up ALL test data at the end — no `IntTest_*` lists should remain
 - You MUST verify actions by calling the tool functions directly (not by trusting the app's text response)
-- Record every test: the prompt you sent, what you expected, what actually happened, pass or fail
+- Record every test: the prompt you sent, the variation style used, what you expected, what actually happened, pass or fail
+
+## Prompt Generation Rules
+
+Every prompt you send MUST be **generated fresh for this run**. Do NOT reuse example phrasings from this document verbatim. Each prompt should feel like a real user typing naturally.
+
+For each prompt, pick a **different variation style** from the list below. Within each test group, every prompt must use a unique style (no repeats). Record which style you used in the results table.
+
+**Variation Styles:**
+
+1. **Formal** — polite, explicit, complete sentences. E.g., "Please create a reminder titled X in list Y."
+2. **Casual** — relaxed, conversational, lowercase ok. E.g., "hey can you add X to my Y list"
+3. **Implicit** — describes intent without naming the action. E.g., "I need to remember to X" (no "create a reminder")
+4. **Verbose** — overly detailed, spells out every parameter. E.g., "I'd like you to create a new reminder with the title X in my list called Y, and set the priority to high"
+5. **Terse** — minimal words. E.g., "add X to Y"
+6. **Synonym-heavy** — uses uncommon verbs/nouns for the action. E.g., "jot down", "toss in", "nuke", "scrap", "pull up"
+7. **Typos** — includes 1-2 realistic typos. E.g., "crate a rminder for X in Y"
+8. **Question** — phrased as a question. E.g., "Could you add X to my Y list?"
+9. **Compound** — bundles context or urgency. E.g., "I need to X and it's urgent, put it on Y"
+
+**Constraints:**
+- Within each test group, every prompt must use a unique style (no repeats within a group)
+- Across the full test suite, use every style at least once
+- Keep enough semantic info (list names, titles) for correct routing — the prompts must still be answerable
 
 ## Step 1: Setup
 
@@ -51,77 +74,89 @@ Wait for each response before proceeding to the next test. Parse the JSON and ex
 
 ## Step 3: Run Tests
 
-For each tool below, send 3-4 **varied** natural language prompts through the WebSocket. Vary phrasing, use synonyms, different sentence structures, and casual vs formal tone. After each prompt, verify the result by calling the corresponding tool function directly.
+For each test group below, **generate fresh prompts** following the Prompt Generation Rules above. After each prompt, verify the result by calling the corresponding tool function directly.
 
 Use `IntTest_Main_{ts}` and `IntTest_Move_{ts}` as your list names in prompts. Be explicit about the list name in your prompts so the AI routes correctly.
 
 ### Test Group 1: `reminders_get_lists` (3 tests)
 
-Send prompts asking to see/show/list all reminder lists. Verify the response text mentions some list names. Use phrases like:
-- "Show me all my reminder lists"
-- "What lists do I have?"
-- "Can you list my reminders lists?"
+Generate 3 varied natural language prompts asking to see/show/list all reminder lists.
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- The intent must clearly be "show me my reminder lists"
 
 **Verification:** The response text should contain list names (check that it mentions at least one list, e.g., your `IntTest_Main_{ts}` list).
 
 ### Test Group 2: `reminders_create_list` (3 tests)
 
-Create 3 additional test lists with names like `IntTest_Alpha_{ts}`, `IntTest_Beta_{ts}`, `IntTest_Gamma_{ts}`. Use varied phrasing:
-- "Create a new list called IntTest_Alpha_{ts}"
-- "Make me a reminder list named IntTest_Beta_{ts}"
-- "I need a new list: IntTest_Gamma_{ts}"
+Generate 3 varied natural language prompts to create new lists named `IntTest_Alpha_{ts}`, `IntTest_Beta_{ts}`, and `IntTest_Gamma_{ts}`.
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Each prompt must include the exact list name to create
 
 **Verification:** After each, call `remindersGetLists()` and confirm the new list appears.
 
 ### Test Group 3: `reminders_create` (4 tests)
 
-Create 4 reminders in `IntTest_Main_{ts}`. Use different phrasings and include optional fields (due dates, notes, priority) in some:
-- "Add a reminder to buy groceries in my IntTest_Main_{ts} list"
-- "Remind me to call the dentist in IntTest_Main_{ts}, it's high priority"
-- "Create a reminder in IntTest_Main_{ts}: finish the report, due tomorrow, notes: include Q4 figures"
-- "Put 'water the plants' on my IntTest_Main_{ts} list"
+Generate 4 varied natural language prompts to create reminders in `IntTest_Main_{ts}`. Each reminder must get a unique, recognizable title.
 
-**Verification:** After each, call `remindersGet({ list_name: 'IntTest_Main_{ts}' })` and check the reminder exists (fuzzy match on title).
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- At least one must include a due_date
+- At least one must include a priority level
+- At least one must include notes
+- Use creative, distinct reminder titles (not generic "buy groceries" — invent specific ones)
+
+**Verification:** After each, call `remindersGet({ list_name: 'IntTest_Main_{ts}' })` and check the reminder exists (fuzzy match on title). Note the exact titles you used — you'll need them for later test groups.
 
 ### Test Group 4: `reminders_get` (3 tests)
 
-Query for reminders. Use different phrasings:
-- "Show me the reminders in IntTest_Main_{ts}"
-- "What's on my IntTest_Main_{ts} list?"
-- "List all reminders in IntTest_Main_{ts}"
+Generate 3 varied natural language prompts to query/view reminders in `IntTest_Main_{ts}`.
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- The intent must clearly be "show me reminders in this list"
 
 **Verification:** The response text should mention at least some of the reminders you created in Group 3.
 
 ### Test Group 5: `reminders_update` (3 tests)
 
-Update reminders you created in Group 3. Change titles, notes, or priority:
-- "Rename the 'buy groceries' reminder in IntTest_Main_{ts} to 'buy organic groceries'"
-- "Add a note to the 'call the dentist' reminder in IntTest_Main_{ts}: ask about cleaning"
-- "Change the priority of 'water the plants' in IntTest_Main_{ts} to urgent"
+Generate 3 varied natural language prompts to update reminders you created in Group 3. Change titles, notes, or priority.
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Reference the actual reminder titles you created in Group 3
+- Each update should change a different field (title, notes, priority)
+- Track the changes you make — you'll need the updated titles for later groups
 
 **Verification:** After each, call `remindersGet({ list_name: 'IntTest_Main_{ts}' })` and check the updated field is reflected.
 
 ### Test Group 6: `reminders_move` (3 tests)
 
-Move reminders from `IntTest_Main_{ts}` to `IntTest_Move_{ts}`. Use varied phrasing:
-- "Move the 'buy organic groceries' reminder to IntTest_Move_{ts}"
-- "Transfer 'finish the report' to the IntTest_Move_{ts} list"
-- "Put the 'call the dentist' reminder in IntTest_Move_{ts} instead"
+Generate 3 varied natural language prompts to move reminders from `IntTest_Main_{ts}` to `IntTest_Move_{ts}`. Use the current titles (accounting for any renames in Group 5).
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Reference actual reminder titles (post-update)
+- Move 3 of the 4 reminders, leaving 1 behind in `IntTest_Main_{ts}`
 
 **Verification:** After each, call `remindersGet({ list_name: 'IntTest_Move_{ts}' })` and confirm the reminder appears there. Also check it's gone from `IntTest_Main_{ts}`.
 
 ### Test Group 7: `reminders_complete` (3 tests)
 
-Complete some reminders. Use different phrasing:
-- "Mark 'buy organic groceries' as done"
-- "I finished 'finish the report'"
-- "Complete the 'call the dentist' reminder"
+Generate 3 varied natural language prompts to mark the moved reminders as done.
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Reference actual reminder titles in `IntTest_Move_{ts}`
 
 **Verification:** After each, call `remindersGet({ list_name: 'IntTest_Move_{ts}' })` (where they were moved) and confirm the completed reminder no longer appears in the incomplete list. You can also check with `remindersGet({ list_name: 'IntTest_Move_{ts}', completed: true })` to see it marked as complete.
 
 ### Test Group 8: `reminders_delete` (3 tests)
 
-"water the plants" is still in `IntTest_Main_{ts}` (it was never moved). The other reminders were completed in Group 7, so they can't be deleted (the delete tool only targets incomplete reminders). Create 2 fresh reminders for the remaining delete tests.
+The 1 remaining reminder is still in `IntTest_Main_{ts}` (it was never moved). The other reminders were completed in Group 7, so they can't be deleted (the delete tool only targets incomplete reminders). Create 2 fresh reminders for the remaining delete tests.
 
 Before running these tests, create 2 throwaway reminders directly via bun:
 ```bash
@@ -132,19 +167,21 @@ await remindersCreate({ title: 'IntTest_trash_two', list_name: 'IntTest_Main_{ts
 "
 ```
 
-Then test deletion with varied phrasing:
-- "Delete the 'water the plants' reminder from IntTest_Main_{ts}"
-- "Remove 'IntTest_trash_one' from my IntTest_Main_{ts} list"
-- "Get rid of the 'IntTest_trash_two' reminder in IntTest_Main_{ts}"
+Generate 3 varied natural language prompts to delete these reminders (the remaining one from Group 3, plus the two throwaway ones).
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Reference the actual reminder titles
 
 **Verification:** After each, call `remindersGet({ list_name: 'IntTest_Main_{ts}' })` and confirm the reminder is gone.
 
 ### Test Group 9: `reminders_delete_list` (3 tests)
 
-Delete the extra test lists you created in Group 2. Use varied phrasing:
-- "Delete the IntTest_Alpha_{ts} list"
-- "Remove my IntTest_Beta_{ts} list"
-- "Get rid of the list called IntTest_Gamma_{ts}"
+Generate 3 varied natural language prompts to delete the extra test lists created in Group 2 (`IntTest_Alpha_{ts}`, `IntTest_Beta_{ts}`, `IntTest_Gamma_{ts}`).
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- Reference the exact list names
 
 **Verification:** After each, call `remindersGetLists()` and confirm the list is gone.
 
@@ -180,10 +217,10 @@ The file MUST contain:
 
 ## Results
 
-| # | Tool | Prompt | Expected | Actual | Result |
-|---|------|--------|----------|--------|--------|
-| 1 | reminders_get_lists | "Show me all my lists" | Response mentions list names | Response mentions list names | PASS |
-| ... | ... | ... | ... | ... | ... |
+| # | Tool | Style | Prompt | Expected | Actual | Result |
+|---|------|-------|--------|----------|--------|--------|
+| 1 | reminders_get_lists | {style} | "{generated prompt}" | {expected} | {actual} | PASS/FAIL |
+| ... | ... | ... | ... | ... | ... | ... |
 
 ## Failures
 
@@ -191,15 +228,28 @@ The file MUST contain:
 
 ### Test {N}: {tool_name}
 - **Prompt:** "{exact prompt sent}"
+- **Style:** {variation style used}
 - **Expected:** {what should have happened}
 - **Actual:** {what actually happened}
-- **Analysis:** {your analysis of why it failed — was it a phrasing issue? tool routing? execution error?}
+- **Analysis:** {your analysis of why it failed — was it a phrasing issue? tool routing? execution error? Did the variation style contribute?}
 
 (If no failures, write "None — all tests passed!")
 
+## Style Coverage
+
+List which variation styles were used and how many times each appeared:
+
+| Style | Count | Example Prompt |
+|-------|-------|----------------|
+| Formal | N | "..." |
+| Casual | N | "..." |
+| ... | ... | ... |
+
+(Confirm all 9 styles were used at least once. If any were missed, note it.)
+
 ## Summary
 
-{Write 2-3 sentences summarizing the results. Note any patterns in failures, which tools work best, and any recommendations.}
+{Write 2-3 sentences summarizing the results. Note any patterns in failures, which variation styles caused the most trouble, and any recommendations.}
 ```
 
 ## Scoring
@@ -207,3 +257,4 @@ The file MUST contain:
 - A test **passes** if the verification step confirms the expected state change occurred
 - A test **fails** if the verification shows the action didn't happen, happened incorrectly, or the app returned an error
 - The response text being slightly different from expected is fine — only the actual state change matters
+- If a failure appears to be caused by the variation style (e.g., typos confused the model), note this in the analysis

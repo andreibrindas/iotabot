@@ -27,4 +27,4 @@ echo ""
 
 # Run tests via Claude Code
 cd "$PROJECT_DIR"
-claude -p --dangerously-skip-permissions "$(cat benchmark/integration-test.md)"
+claude --dangerously-skip-permissions "$(cat benchmark/integration-test.md)"
