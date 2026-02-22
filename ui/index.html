@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Agent</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <h1>Admin Agent</h1>
+        <span class="badge">Apple Reminders</span>
+      </header>
+
+      <div id="messages"></div>
+
+      <form id="input-form">
+        <input
+          type="text"
+          id="input"
+          placeholder="Remind me to..."
+          autocomplete="off"
+          autofocus
+        />
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <script src="/chat.js"></script>
+  </body>
+</html>

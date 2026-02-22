@@ -1,0 +1,26 @@
+[
+  {
+    "input": "Remind me to review the proposal",
+    "expected_tool": "reminders_create"
+  },
+  {
+    "input": "What reminders do I have in my Work list?",
+    "expected_tool": "reminders_get"
+  },
+  {
+    "input": "Mark the grocery run as done",
+    "expected_tool": "reminders_complete"
+  },
+  {
+    "input": "Change the invoice reminder to high priority",
+    "expected_tool": "reminders_update"
+  },
+  {
+    "input": "What lists do I have?",
+    "expected_tool": "reminders_get_lists"
+  },
+  {
+    "input": "How's the weather today?",
+    "expected_tool": null
+  }
+]
