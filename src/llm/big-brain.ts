@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { toolSchemas } from "../tools/schemas";
+import { metaToolSchema } from "../tools/schemas";
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessage,
@@ -24,17 +24,30 @@ function getSystemPrompt(): string {
   const isoDate = now.toISOString();
 
   return `You are a personal admin assistant that manages Apple Reminders.
-When the user asks you to do something actionable, use the provided tools.
-Be concise.
 
 CRITICAL — DATE CONTEXT:
 - TODAY is ${humanDate} (${isoDate}).
 - The year is ${now.getFullYear()}. NOT 2024. NOT 2025. It is ${now.getFullYear()}.
 - The user's timezone is ${tz}.
-- When the user says relative dates like "next Tuesday", "tomorrow", "next week", you MUST calculate from TODAY's date above.
-- All due_date values MUST be in ${now.getFullYear()} or later. Never use past dates.
+- When the user says relative dates like "next Tuesday", "tomorrow", "next week", you MUST calculate the exact ISO 8601 date from TODAY's date above.
+- All dates MUST be in ${now.getFullYear()} or later. Never use past dates.
 
-You can only manage reminders — if asked about anything else, say so politely.`;
+CAPABILITIES (use delegate_task for these):
+- Create a reminder (with optional list, due date, notes, priority)
+- Get reminders (optionally filtered by list or completion status)
+- Mark a reminder as completed
+- Update a reminder's title, due date, notes, or priority
+- Delete a reminder
+- Get all reminder lists
+- Create a new reminder list
+- Delete a reminder list
+- Move a reminder to a different list
+
+INSTRUCTIONS:
+- For actionable requests, call delegate_task with a precise instruction containing all resolved values (exact ISO dates, exact titles, exact list names).
+- For greetings, small talk, or out-of-scope requests, respond directly without calling delegate_task.
+- Be concise.
+- You can only manage reminders — if asked about anything else, say so politely.`;
 }
 
 export class BigBrain {
@@ -70,7 +83,7 @@ export class BigBrain {
       model: this.model,
       max_tokens: 1024,
       messages: fullMessages,
-      tools: toolSchemas,
+      tools: metaToolSchema,
     });
   }
 

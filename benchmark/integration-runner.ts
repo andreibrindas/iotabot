@@ -4,13 +4,16 @@ import {
   remindersGet,
   remindersCreate,
 } from "../src/tools/apple-reminders";
+import { join } from "path";
 
 const TS = process.env.TEST_TS || "0";
+const LOG_FILE = join(import.meta.dir, "..", "logs", "interactions.jsonl");
 
 interface TestResult {
   num: number;
   tool: string;
   prompt: string;
+  delegation: string;
   expected: string;
   actual: string;
   result: "PASS" | "FAIL";
@@ -19,9 +22,24 @@ interface TestResult {
 const results: TestResult[] = [];
 let testNum = 0;
 
+async function getLastDelegation(): Promise<string> {
+  try {
+    const file = Bun.file(LOG_FILE);
+    const text = await file.text();
+    const lines = text.trim().split("\n");
+    const last = JSON.parse(lines[lines.length - 1]!);
+    const toolCalls = last.tool_calls ?? [];
+    if (toolCalls.length === 0) return "N/A (direct response)";
+    return toolCalls.map((tc: any) => tc.delegation ?? "N/A").join("; ");
+  } catch {
+    return "N/A (log read failed)";
+  }
+}
+
 function record(
   tool: string,
   prompt: string,
+  delegation: string,
   expected: string,
   actual: string,
   pass: boolean,
@@ -31,11 +49,15 @@ function record(
     num: testNum,
     tool,
     prompt,
+    delegation,
     expected,
     actual,
     result: pass ? "PASS" : "FAIL",
   });
   console.log(`  ${pass ? "PASS" : "FAIL"} #${testNum}: ${prompt.slice(0, 60)}`);
+  if (delegation !== "N/A (direct response)") {
+    console.log(`    delegation: ${delegation.slice(0, 80)}`);
+  }
 }
 
 async function sleep(ms: number) {
@@ -58,10 +80,12 @@ async function main() {
   for (const prompt of g1Prompts) {
     await sleep(1000);
     const resp = await sendWsMessage(prompt);
+    const delegation = await getLastDelegation();
     const pass = resp.text.includes(mainList);
     record(
       "reminders_get_lists",
       prompt,
+      delegation,
       `Response mentions ${mainList}`,
       resp.text.includes(mainList)
         ? `Response mentions ${mainList}`
@@ -82,11 +106,13 @@ async function main() {
   for (const t of createListTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const lists = await remindersGetLists();
     const pass = lists.lists.includes(t.name);
     record(
       "reminders_create_list",
       t.prompt,
+      delegation,
       `List ${t.name} exists`,
       pass ? `List ${t.name} exists` : `List not found. Available: ${lists.lists.join(", ")}`,
       pass,
@@ -106,6 +132,7 @@ async function main() {
   for (const t of createTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const reminders = await remindersGet({ list_name: mainList });
     const found = reminders.reminders.some(
       (r) => r.title.toLowerCase().includes(t.title.toLowerCase()),
@@ -113,6 +140,7 @@ async function main() {
     record(
       "reminders_create",
       t.prompt,
+      delegation,
       `Reminder matching '${t.title}' exists in ${mainList}`,
       found
         ? `Reminder '${t.title}' found`
@@ -133,6 +161,7 @@ async function main() {
   for (const prompt of g4Prompts) {
     await sleep(1000);
     const resp = await sendWsMessage(prompt);
+    const delegation = await getLastDelegation();
     // Check that at least one of our created reminders is mentioned
     const mentionsAny = ["groceries", "dentist", "report", "plants"].some((kw) =>
       resp.text.toLowerCase().includes(kw),
@@ -140,6 +169,7 @@ async function main() {
     record(
       "reminders_get",
       prompt,
+      delegation,
       "Response mentions created reminders",
       mentionsAny
         ? "Response mentions reminders"
@@ -154,11 +184,13 @@ async function main() {
   // 5.1: Rename
   await sleep(1000);
   await sendWsMessage(`Rename the 'buy groceries' reminder in ${mainList} to 'buy organic groceries'`);
+  let delegation = await getLastDelegation();
   let reminders = await remindersGet({ list_name: mainList });
   let found = reminders.reminders.some((r) => r.title.toLowerCase().includes("organic"));
   record(
     "reminders_update",
     `Rename the 'buy groceries' reminder in ${mainList} to 'buy organic groceries'`,
+    delegation,
     "Reminder renamed to 'buy organic groceries'",
     found
       ? "Reminder 'buy organic groceries' found"
@@ -169,6 +201,7 @@ async function main() {
   // 5.2: Add note
   await sleep(1000);
   await sendWsMessage(`Add a note to the 'call the dentist' reminder in ${mainList}: ask about cleaning`);
+  delegation = await getLastDelegation();
   reminders = await remindersGet({ list_name: mainList });
   const dentist = reminders.reminders.find((r) =>
     r.title.toLowerCase().includes("dentist"),
@@ -177,6 +210,7 @@ async function main() {
   record(
     "reminders_update",
     `Add a note to the 'call the dentist' reminder in ${mainList}: ask about cleaning`,
+    delegation,
     "Note contains 'cleaning'",
     noteUpdated
       ? `Notes: ${dentist?.notes}`
@@ -187,6 +221,7 @@ async function main() {
   // 5.3: Change priority
   await sleep(1000);
   await sendWsMessage(`Change the priority of 'water the plants' in ${mainList} to urgent`);
+  delegation = await getLastDelegation();
   reminders = await remindersGet({ list_name: mainList });
   const plants = reminders.reminders.find((r) =>
     r.title.toLowerCase().includes("plants"),
@@ -195,6 +230,7 @@ async function main() {
   record(
     "reminders_update",
     `Change the priority of 'water the plants' in ${mainList} to urgent`,
+    delegation,
     "Priority is 1 (urgent)",
     `Priority: ${plants?.priority ?? "not found"}`,
     priorityUpdated,
@@ -212,6 +248,7 @@ async function main() {
   for (const t of moveTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const moveReminders = await remindersGet({ list_name: moveList });
     const inMove = moveReminders.reminders.some((r) =>
       r.title.toLowerCase().includes(t.title.toLowerCase()),
@@ -224,6 +261,7 @@ async function main() {
     record(
       "reminders_move",
       t.prompt,
+      delegation,
       `Reminder in ${moveList}, not in ${mainList}`,
       pass
         ? `Moved successfully`
@@ -244,6 +282,7 @@ async function main() {
   for (const t of completeTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const incomplete = await remindersGet({ list_name: moveList, completed: false });
     const notInIncomplete = !incomplete.reminders.some((r) =>
       r.title.toLowerCase().includes(t.title.toLowerCase()),
@@ -251,6 +290,7 @@ async function main() {
     record(
       "reminders_complete",
       t.prompt,
+      delegation,
       `Reminder no longer in incomplete list`,
       notInIncomplete
         ? "Completed successfully"
@@ -276,6 +316,7 @@ async function main() {
   for (const t of deleteTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const afterDelete = await remindersGet({ list_name: mainList });
     const gone = !afterDelete.reminders.some((r) =>
       r.title.toLowerCase().includes(t.title.toLowerCase()),
@@ -283,6 +324,7 @@ async function main() {
     record(
       "reminders_delete",
       t.prompt,
+      delegation,
       `Reminder '${t.title}' no longer exists`,
       gone ? "Deleted successfully" : "Still exists in list",
       gone,
@@ -301,15 +343,60 @@ async function main() {
   for (const t of deleteListTests) {
     await sleep(1000);
     await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
     const lists = await remindersGetLists();
     const gone = !lists.lists.includes(t.name);
     record(
       "reminders_delete_list",
       t.prompt,
+      delegation,
       `List ${t.name} no longer exists`,
       gone ? "Deleted successfully" : "Still exists",
       gone,
     );
+  }
+
+  // ─── GROUP 10: Direct responses — no delegation (3 tests) ───
+  console.log("\n--- Group 10: Direct responses (no delegation) ---");
+
+  // Snapshot lists before these tests
+  const listsBefore = await remindersGetLists();
+
+  const directTests = [
+    { prompt: "Hey there, how's it going?", label: "greeting" },
+    { prompt: "What's the weather like today?", label: "out-of-scope" },
+    { prompt: "What kind of things can you help me with?", label: "capabilities" },
+  ];
+
+  for (const t of directTests) {
+    await sleep(1000);
+    const resp = await sendWsMessage(t.prompt);
+    const delegation = await getLastDelegation();
+    // Should get a text response, not an error, and should not mention creating/deleting
+    const isError = resp.type === "error";
+    const mentionsAction = /created|deleted|moved|completed|updated|added/i.test(resp.text);
+    const pass = !isError && !mentionsAction;
+    record(
+      "direct_response",
+      t.prompt,
+      delegation,
+      `Direct text reply, no tool actions (${t.label})`,
+      pass
+        ? "Responded directly without tool actions"
+        : isError
+          ? `Error: ${resp.text.slice(0, 100)}`
+          : `Response mentions actions: ${resp.text.slice(0, 100)}`,
+      pass,
+    );
+  }
+
+  // Verify no lists were created/deleted during direct response tests
+  const listsAfter = await remindersGetLists();
+  const listsUnchanged =
+    listsBefore.lists.length === listsAfter.lists.length &&
+    listsBefore.lists.every((l) => listsAfter.lists.includes(l));
+  if (!listsUnchanged) {
+    console.log("  WARNING: Lists changed during direct response tests!");
   }
 
   // ─── OUTPUT RESULTS ───

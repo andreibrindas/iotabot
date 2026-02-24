@@ -188,3 +188,25 @@ export const toolSchemas: ChatCompletionTool[] = [
     },
   },
 ];
+
+export const metaToolSchema: ChatCompletionTool[] = [
+  {
+    type: "function",
+    function: {
+      name: "delegate_task",
+      description:
+        "Delegate a reminders task to the execution agent. Provide a clear, specific instruction with all resolved values (exact ISO 8601 dates, list names, reminder titles).",
+      parameters: {
+        type: "object",
+        properties: {
+          instruction: {
+            type: "string",
+            description:
+              "A precise instruction. Include concrete values: exact ISO dates (not 'tomorrow'), exact titles, exact list names.",
+          },
+        },
+        required: ["instruction"],
+      },
+    },
+  },
+];

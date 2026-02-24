@@ -1,10 +1,13 @@
 import { BigBrain } from "./llm/big-brain";
+import { TinyAgent } from "./llm/tiny-agent";
 import { executeTool } from "./tools/executor";
+import { toolSchemas } from "./tools/schemas";
 import { logInteraction } from "./logger";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 
 const MAX_ITERATIONS = 10;
 const brain = new BigBrain();
+const tinyAgent = new TinyAgent();
 
 export async function handleMessage(
   userInput: string,
@@ -12,7 +15,7 @@ export async function handleMessage(
 ): Promise<string> {
   conversationHistory.push({ role: "user", content: userInput });
 
-  const allToolResults: Array<{ name: string; args: any; result: any }> = [];
+  const allToolResults: Array<{ name: string; args: any; result: any; delegation?: string }> = [];
   let iterations = 0;
 
   while (iterations < MAX_ITERATIONS) {
@@ -39,19 +42,64 @@ export async function handleMessage(
     }
 
     for (const toolCall of toolCalls) {
-      const args = JSON.parse(toolCall.function.arguments);
-      const result = await executeTool(toolCall.function.name, args);
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(toolCall.function.arguments);
+      } catch {
+        conversationHistory.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          content: JSON.stringify({ error: "Malformed tool arguments" }),
+        });
+        continue;
+      }
 
-      allToolResults.push({
-        name: toolCall.function.name,
-        args,
-        result,
-      });
+      let toolResult: unknown;
+
+      if (toolCall.function.name === "delegate_task") {
+        const instruction = args.instruction as string;
+        console.log("[Orchestrator] delegate_task:", instruction);
+
+        try {
+          const resolved = await tinyAgent.resolve(instruction, toolSchemas);
+          console.log("[Orchestrator] TinyAgent resolved:", resolved.toolName, resolved.args);
+
+          if (resolved.toolName === null) {
+            toolResult = { error: "Could not determine action from instruction" };
+            allToolResults.push({
+              name: "delegate_task_failed",
+              args: { instruction },
+              result: toolResult,
+              delegation: instruction,
+            });
+          } else {
+            toolResult = await executeTool(resolved.toolName, resolved.args);
+
+            allToolResults.push({
+              name: resolved.toolName,
+              args: resolved.args,
+              result: toolResult,
+              delegation: instruction,
+            });
+          }
+        } catch (err) {
+          console.error("[Orchestrator] TinyAgent error:", err);
+          toolResult = { error: "Task execution agent is unavailable" };
+          allToolResults.push({
+            name: "delegate_task_error",
+            args: { instruction },
+            result: toolResult,
+            delegation: instruction,
+          });
+        }
+      } else {
+        toolResult = { error: `Unknown tool: ${toolCall.function.name}` };
+      }
 
       conversationHistory.push({
         role: "tool",
         tool_call_id: toolCall.id,
-        content: JSON.stringify(result),
+        content: JSON.stringify(toolResult),
       });
     }
   }

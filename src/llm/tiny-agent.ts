@@ -4,13 +4,15 @@ import type { ChatCompletionTool } from "openai/resources/chat/completions";
 export class TinyAgent {
   private client: OpenAI;
   private model: string;
+  private baseURL: string;
 
   constructor(
-    model = "qwen/qwen3-1.7b",
-    baseURL = "http://localhost:1234/v1",
+    model = process.env.TINY_AGENT_MODEL ?? "qwen/qwen3-1.7b",
+    baseURL = process.env.TINY_AGENT_BASE_URL ?? "http://localhost:1234/v1",
   ) {
     this.model = model;
-    this.client = new OpenAI({ baseURL, apiKey: "lm-studio" });
+    this.baseURL = baseURL;
+    this.client = new OpenAI({ baseURL, apiKey: "lm-studio", timeout: 30_000 });
   }
 
   async resolve(
@@ -26,7 +28,7 @@ export class TinyAgent {
         {
           role: "system",
           content:
-            "You are an admin assistant that manages Apple Reminders. Use the provided tools.",
+            "You are a tool-calling agent for Apple Reminders. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
         },
         { role: "user", content: userMessage },
       ],
@@ -37,13 +39,29 @@ export class TinyAgent {
     if (toolCalls?.length) {
       const call = toolCalls[0]!;
       if (call.type === "function") {
-        return {
-          toolName: call.function.name,
-          args: JSON.parse(call.function.arguments),
-        };
+        try {
+          return {
+            toolName: call.function.name,
+            args: JSON.parse(call.function.arguments),
+          };
+        } catch {
+          console.error("[TinyAgent] Failed to parse tool arguments:", call.function.arguments);
+          return { toolName: null, args: {} };
+        }
       }
     }
 
     return { toolName: null, args: {} };
+  }
+
+  async isAvailable(): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.baseURL}/models`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 }

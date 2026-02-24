@@ -2,6 +2,8 @@
 
 You are running an integration test suite for a personal assistant app that manages Apple Reminders via natural language over WebSocket.
 
+The app uses a two-tier architecture: BigBrain (cloud LLM) handles reasoning and calls `delegate_task` for actionable requests, which routes to TinyAgent (local LLM) for tool selection. For greetings and out-of-scope requests, BigBrain responds directly without delegation.
+
 **Your job:** Generate fresh, varied natural language prompts, send them to the running app, verify each action actually happened, record results, and write a summary.
 
 ## Important Rules
@@ -61,16 +63,43 @@ To send a message to the app and get a response, use this pattern:
 bun -e "
 const ws = new WebSocket('ws://localhost:3000/ws');
 const msg = process.argv[2];
+let timer = setTimeout(() => { console.error('Timeout'); process.exit(1); }, 120000);
 ws.onopen = () => ws.send(msg);
-ws.onmessage = (e) => { console.log(e.data); ws.close(); };
-ws.onerror = (e) => { console.error('WS error:', e); process.exit(1); };
-setTimeout(() => { console.error('Timeout'); process.exit(1); }, 120000);
+ws.onmessage = (e) => { clearTimeout(timer); console.log(e.data); ws.close(); process.exit(0); };
+ws.onerror = (e) => { clearTimeout(timer); console.error('WS error:', e); process.exit(1); };
 " -- "YOUR PROMPT HERE"
 ```
 
 The response is JSON: `{"type":"response","text":"..."}` or `{"type":"error","text":"..."}`.
 
 Wait for each response before proceeding to the next test. Parse the JSON and extract the `text` field.
+
+### Reading the delegation log
+
+After each test prompt, read the **last line** of `logs/interactions.jsonl` to see what happened inside the two-tier architecture:
+
+```bash
+tail -1 logs/interactions.jsonl
+```
+
+Each log entry is JSON with this structure:
+```json
+{
+  "timestamp": "...",
+  "user_input": "...",
+  "tool_calls": [
+    {
+      "name": "reminders_create",
+      "args": {"title": "...", "list_name": "..."},
+      "result": {"..."},
+      "delegation": "Create a reminder titled 'Buy milk' in list 'Groceries' due 2026-02-23"
+    }
+  ],
+  "final_response": "..."
+}
+```
+
+The `delegation` field is the exact instruction BigBrain sent to TinyAgent. Record this for every test — it reveals whether failures are caused by BigBrain (bad instruction) or TinyAgent (bad tool resolution). For direct response tests (Group 10), `tool_calls` will be empty (no delegation happened).
 
 ## Step 3: Run Tests
 
@@ -185,6 +214,21 @@ Generate 3 varied natural language prompts to delete the extra test lists create
 
 **Verification:** After each, call `remindersGetLists()` and confirm the list is gone.
 
+### Test Group 10: Direct responses — no delegation (3 tests)
+
+Generate 3 varied natural language prompts that should NOT trigger tool delegation. These test the path where BigBrain responds directly.
+
+**Prompts should be:**
+1. A greeting (e.g., "hi", "hello", "good morning")
+2. An out-of-scope question (e.g., "what's the weather?", "tell me a joke", "what's 2+2?")
+3. A meta question about the assistant's capabilities (e.g., "what can you do?", "how do you work?")
+
+**Constraints:**
+- Each prompt must use a DIFFERENT variation style
+- None of these should trigger any reminder actions
+
+**Verification:** The response should be a direct text reply (not an error). It should NOT mention creating, deleting, or modifying any reminders. Check that no new reminders or lists were created by calling `remindersGetLists()` and comparing to the state before these tests.
+
 ## Step 4: Cleanup
 
 Delete ALL remaining test lists. Call the tool functions directly:
@@ -212,15 +256,18 @@ The file MUST contain:
 ```markdown
 # Integration Test Results — {HUMAN_READABLE_TIMESTAMP}
 
-**Model:** (check the MODEL_NAME env var or default: anthropic/claude-sonnet-4-20250514)
+**BigBrain Model:** (check the MODEL_NAME env var or default: anthropic/claude-sonnet-4-20250514)
+**TinyAgent Model:** (check the TINY_AGENT_MODEL env var or default: qwen/qwen3-1.7b)
 **Score: {PASS_COUNT}/{TOTAL_COUNT} ({PERCENTAGE}%)**
 
 ## Results
 
-| # | Tool | Style | Prompt | Expected | Actual | Result |
-|---|------|-------|--------|----------|--------|--------|
-| 1 | reminders_get_lists | {style} | "{generated prompt}" | {expected} | {actual} | PASS/FAIL |
-| ... | ... | ... | ... | ... | ... | ... |
+| # | Tool | Style | Prompt | Delegation | Expected | Actual | Result |
+|---|------|-------|--------|------------|----------|--------|--------|
+| 1 | reminders_get_lists | {style} | "{generated prompt}" | "{BigBrain's instruction to TinyAgent}" | {expected} | {actual} | PASS/FAIL |
+| ... | ... | ... | ... | ... | ... | ... | ... |
+
+Note: The "Delegation" column shows what BigBrain sent to TinyAgent via `delegate_task`. For direct response tests, this will be "N/A" (no delegation). This is critical for diagnosing failures — it reveals whether the fault is in BigBrain's instruction or TinyAgent's tool resolution.
 
 ## Failures
 
@@ -228,10 +275,13 @@ The file MUST contain:
 
 ### Test {N}: {tool_name}
 - **Prompt:** "{exact prompt sent}"
+- **Delegation:** "{BigBrain's instruction to TinyAgent}"
+- **TinyAgent resolved:** {tool_name}({args})
 - **Style:** {variation style used}
 - **Expected:** {what should have happened}
 - **Actual:** {what actually happened}
-- **Analysis:** {your analysis of why it failed — was it a phrasing issue? tool routing? execution error? Did the variation style contribute?}
+- **Fault:** BigBrain / TinyAgent / Tool execution (identify which tier caused the failure)
+- **Analysis:** {your analysis of why it failed — compare the prompt to the delegation instruction to determine if BigBrain was ambiguous, then check if TinyAgent picked the right tool and args}
 
 (If no failures, write "None — all tests passed!")
 
