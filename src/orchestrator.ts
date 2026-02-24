@@ -1,5 +1,6 @@
 import { BigBrain } from "./llm/big-brain";
 import { TinyAgent } from "./llm/tiny-agent";
+import type { ModelStats } from "./llm/tiny-agent";
 import { executeTool } from "./tools/executor";
 import { getDomainSchemas } from "./tools/domains";
 import type { DomainName } from "./tools/domains";
@@ -14,20 +15,49 @@ const MAX_ITERATIONS = 10;
 const brain = new BigBrain();
 const tinyAgent = new TinyAgent();
 
+export interface MessageResult {
+  text: string;
+  stats: {
+    bigBrain: ModelStats[];
+    tinyAgent: ModelStats[];
+    totalDurationMs: number;
+  };
+}
+
 export async function handleMessage(
   userInput: string,
   conversationHistory: ChatCompletionMessageParam[],
-): Promise<string> {
+): Promise<MessageResult> {
   conversationHistory.push({ role: "user", content: userInput });
 
   const allToolResults: Array<{ name: string; args: any; result: any; delegation?: string; domain?: string }> = [];
+  const bigBrainStats: ModelStats[] = [];
+  const tinyAgentStats: ModelStats[] = [];
+  const totalStart = performance.now();
   let iterations = 0;
 
   while (iterations < MAX_ITERATIONS) {
     iterations++;
 
+    const bbStart = performance.now();
     const response = await brain.chat(conversationHistory);
+    const bbDuration = performance.now() - bbStart;
     const message = response.choices[0]!.message;
+
+    // Capture BigBrain stats
+    const usage = response.usage;
+    if (usage) {
+      bigBrainStats.push({
+        model: brain.modelName,
+        promptTokens: usage.prompt_tokens,
+        completionTokens: usage.completion_tokens,
+        totalTokens: usage.total_tokens,
+        durationMs: Math.round(bbDuration),
+        tokensPerSec: bbDuration > 0
+          ? Math.round((usage.completion_tokens / (bbDuration / 1000)) * 100) / 100
+          : 0,
+      });
+    }
 
     conversationHistory.push(message);
 
@@ -43,7 +73,14 @@ export async function handleMessage(
         final_response: finalText,
       });
 
-      return finalText;
+      return {
+        text: finalText,
+        stats: {
+          bigBrain: bigBrainStats,
+          tinyAgent: tinyAgentStats,
+          totalDurationMs: Math.round(performance.now() - totalStart),
+        },
+      };
     }
 
     for (const toolCall of toolCalls) {
@@ -70,6 +107,10 @@ export async function handleMessage(
           const domainSchemas = getDomainSchemas(domain);
           const resolved = await tinyAgent.resolve(instruction, domainSchemas, domain);
           console.log("[Orchestrator] TinyAgent resolved:", resolved.toolName, resolved.args);
+
+          if (resolved.stats) {
+            tinyAgentStats.push(resolved.stats);
+          }
 
           if (resolved.toolName === null) {
             toolResult = { error: "Could not determine action from instruction" };
@@ -114,5 +155,12 @@ export async function handleMessage(
     }
   }
 
-  return "I'm having trouble completing this request — too many steps. Please try a simpler request.";
+  return {
+    text: "I'm having trouble completing this request — too many steps. Please try a simpler request.",
+    stats: {
+      bigBrain: bigBrainStats,
+      tinyAgent: tinyAgentStats,
+      totalDurationMs: Math.round(performance.now() - totalStart),
+    },
+  };
 }

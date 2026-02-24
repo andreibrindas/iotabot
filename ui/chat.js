@@ -73,6 +73,72 @@ function addMessage(text, type = "agent") {
   return div;
 }
 
+function formatModelName(model) {
+  // Show last segment for readability: "anthropic/claude-sonnet-4" → "claude-sonnet-4"
+  const parts = model.split("/");
+  return parts[parts.length - 1];
+}
+
+function addStatsBar(msgDiv, stats) {
+  const bar = document.createElement("div");
+  bar.className = "stats-bar";
+
+  const models = [];
+
+  // Aggregate BigBrain calls
+  if (stats.bigBrain && stats.bigBrain.length > 0) {
+    const agg = stats.bigBrain.reduce(
+      (acc, s) => ({
+        model: s.model,
+        tokens: acc.tokens + s.totalTokens,
+        completionTokens: acc.completionTokens + s.completionTokens,
+        durationMs: acc.durationMs + s.durationMs,
+      }),
+      { model: "", tokens: 0, completionTokens: 0, durationMs: 0 },
+    );
+    agg.model = stats.bigBrain[0].model;
+    models.push({ label: "BigBrain", ...agg });
+  }
+
+  // Aggregate TinyAgent calls
+  if (stats.tinyAgent && stats.tinyAgent.length > 0) {
+    const agg = stats.tinyAgent.reduce(
+      (acc, s) => ({
+        model: s.model,
+        tokens: acc.tokens + s.totalTokens,
+        completionTokens: acc.completionTokens + s.completionTokens,
+        durationMs: acc.durationMs + s.durationMs,
+      }),
+      { model: "", tokens: 0, completionTokens: 0, durationMs: 0 },
+    );
+    agg.model = stats.tinyAgent[0].model;
+    models.push({ label: "TinyAgent", ...agg });
+  }
+
+  if (models.length === 0) return;
+
+  const rows = models.map((m) => {
+    const tokSec =
+      m.durationMs > 0
+        ? (m.completionTokens / (m.durationMs / 1000)).toFixed(1)
+        : "—";
+    const dur = (m.durationMs / 1000).toFixed(2);
+    return `<span class="stats-group" title="${m.label}: ${formatModelName(m.model)}">` +
+      `<span class="stats-label">${m.label}</span>` +
+      `<span class="stats-item"><span class="stats-icon">⚡</span>${tokSec} tok/s</span>` +
+      `<span class="stats-item"><span class="stats-icon">≡</span>${m.tokens} tokens</span>` +
+      `<span class="stats-item"><span class="stats-icon">⏱</span>${dur}s</span>` +
+      `</span>`;
+  });
+
+  // Total duration
+  const totalDur = (stats.totalDurationMs / 1000).toFixed(2);
+  bar.innerHTML = rows.join('<span class="stats-sep">·</span>') +
+    `<span class="stats-total">⏱ ${totalDur}s total</span>`;
+
+  msgDiv.after(bar);
+}
+
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
 
@@ -85,7 +151,10 @@ function connect() {
     if (thinking) thinking.remove();
 
     const data = JSON.parse(event.data);
-    addMessage(data.text, data.type === "error" ? "error" : "agent");
+    const msgDiv = addMessage(data.text, data.type === "error" ? "error" : "agent");
+    if (data.stats && data.type !== "error") {
+      addStatsBar(msgDiv, data.stats);
+    }
     input.disabled = false;
     input.focus();
   };

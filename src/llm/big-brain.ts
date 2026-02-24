@@ -95,6 +95,10 @@ export class BigBrain {
   private client: OpenAI;
   private model: string;
 
+  get modelName(): string {
+    return this.model;
+  }
+
   constructor(
     model = process.env.MODEL_NAME ?? "anthropic/claude-sonnet-4-20250514",
   ) {

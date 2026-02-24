@@ -70,8 +70,8 @@ const server = Bun.serve<WsData>({
 
       processing.add(sessionId);
       try {
-        const response = await handleMessage(userInput, history);
-        ws.send(JSON.stringify({ type: "response", text: response }));
+        const result = await handleMessage(userInput, history);
+        ws.send(JSON.stringify({ type: "response", text: result.text, stats: result.stats }));
       } catch (err) {
         console.error("Error:", err);
         ws.send(

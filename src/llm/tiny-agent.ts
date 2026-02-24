@@ -9,6 +9,15 @@ const domainSystemPrompts: Record<DomainName, string> = {
     "You are a tool-calling agent for Apple Calendar. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
 };
 
+export interface ModelStats {
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  tokensPerSec: number;
+}
+
 export class TinyAgent {
   private client: OpenAI;
   private model: string;
@@ -30,9 +39,11 @@ export class TinyAgent {
   ): Promise<{
     toolName: string | null;
     args: Record<string, unknown>;
+    stats: ModelStats | null;
   }> {
     const systemPrompt = domainSystemPrompts[domain];
 
+    const start = performance.now();
     const res = await this.client.chat.completions.create({
       model: this.model,
       messages: [
@@ -41,6 +52,21 @@ export class TinyAgent {
       ],
       tools,
     });
+    const durationMs = performance.now() - start;
+
+    const usage = res.usage;
+    const stats: ModelStats | null = usage
+      ? {
+          model: this.model,
+          promptTokens: usage.prompt_tokens,
+          completionTokens: usage.completion_tokens,
+          totalTokens: usage.total_tokens,
+          durationMs: Math.round(durationMs),
+          tokensPerSec: durationMs > 0
+            ? Math.round((usage.completion_tokens / (durationMs / 1000)) * 100) / 100
+            : 0,
+        }
+      : null;
 
     const toolCalls = res.choices[0]?.message?.tool_calls;
     if (toolCalls?.length) {
@@ -50,15 +76,16 @@ export class TinyAgent {
           return {
             toolName: call.function.name,
             args: JSON.parse(call.function.arguments),
+            stats,
           };
         } catch {
           console.error("[TinyAgent] Failed to parse tool arguments:", call.function.arguments);
-          return { toolName: null, args: {} };
+          return { toolName: null, args: {}, stats };
         }
       }
     }
 
-    return { toolName: null, args: {} };
+    return { toolName: null, args: {}, stats };
   }
 
   async isAvailable(): Promise<boolean> {
