@@ -1,5 +1,13 @@
 import OpenAI from "openai";
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
+import type { DomainName } from "../tools/domains";
+
+const domainSystemPrompts: Record<DomainName, string> = {
+  reminders:
+    "You are a tool-calling agent for Apple Reminders. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
+  calendar:
+    "You are a tool-calling agent for Apple Calendar. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
+};
 
 export class TinyAgent {
   private client: OpenAI;
@@ -18,18 +26,17 @@ export class TinyAgent {
   async resolve(
     userMessage: string,
     tools: ChatCompletionTool[],
+    domain: DomainName = "reminders",
   ): Promise<{
     toolName: string | null;
     args: Record<string, unknown>;
   }> {
+    const systemPrompt = domainSystemPrompts[domain];
+
     const res = await this.client.chat.completions.create({
       model: this.model,
       messages: [
-        {
-          role: "system",
-          content:
-            "You are a tool-calling agent for Apple Reminders. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
-        },
+        { role: "system", content: systemPrompt },
         { role: "user", content: userMessage },
       ],
       tools,

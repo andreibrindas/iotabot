@@ -1,3 +1,5 @@
+import { runAppleScript, esc, buildAppleScriptDate } from "./applescript-utils";
+
 interface ReminderResult {
   status: string;
   title?: string;
@@ -17,42 +19,6 @@ interface RemindersListResult {
 
 interface ListsResult {
   lists: string[];
-}
-
-async function runAppleScript(script: string): Promise<string> {
-  const proc = Bun.spawn(["osascript", "-e", script], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-
-  if (exitCode !== 0) {
-    throw new Error(`AppleScript error: ${stderr.trim()}`);
-  }
-
-  return stdout.trim();
-}
-
-function formatDateForAppleScript(isoDate: string): string {
-  const dt = new Date(isoDate);
-  // AppleScript expects: "February 25, 2025 3:00:00 PM"
-  return dt.toLocaleString("en-US", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-  });
-}
-
-// Escape double quotes in strings for AppleScript
-function esc(str: string): string {
-  return str.replace(/"/g, '\\"');
 }
 
 // Shared fuzzy-match helper: fetches all incomplete reminder names and returns
@@ -118,9 +84,10 @@ export async function remindersCreate(args: {
   `;
 
   if (args.due_date) {
-    const dateStr = formatDateForAppleScript(args.due_date);
+    const dateSetup = buildAppleScriptDate("dueD", args.due_date);
+    script = `${dateSetup}\n${script}`;
     script += `
-      set due date of newReminder to date "${dateStr}"
+      set due date of newReminder to dueD
     `;
   }
 
@@ -256,12 +223,14 @@ export async function remindersUpdate(args: {
   if (args.notes) updates.push(`set body of target to "${esc(args.notes)}"`);
   if (args.priority !== undefined)
     updates.push(`set priority of target to ${args.priority}`);
+  let dateSetup = "";
   if (args.due_date) {
-    const dateStr = formatDateForAppleScript(args.due_date);
-    updates.push(`set due date of target to date "${dateStr}"`);
+    dateSetup = buildAppleScriptDate("newDueD", args.due_date);
+    updates.push(`set due date of target to newDueD`);
   }
 
   const updateScript = `
+    ${dateSetup}
     tell application "Reminders"
       set theReminders to (reminders whose name is "${esc(exactName)}" \u00ac
         and completed is false)

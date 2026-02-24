@@ -4,108 +4,46 @@ globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
 alwaysApply: false
 ---
 
-Default to using Bun instead of Node.js.
+## Project: Local Admin Agent
 
-- Use `bun <file>` instead of `node <file>` or `ts-node <file>`
-- Use `bun test` instead of `jest` or `vitest`
-- Use `bun build <file.html|file.ts|file.css>` instead of `webpack` or `esbuild`
-- Use `bun install` instead of `npm install` or `yarn install` or `pnpm install`
-- Use `bun run <script>` instead of `npm run <script>` or `yarn run <script>` or `pnpm run <script>`
-- Use `bunx <package> <command>` instead of `npx <package> <command>`
-- Bun automatically loads .env, so don't use dotenv.
+A fully local AI personal assistant for macOS. Two-tier LLM architecture:
 
-## APIs
+- **BigBrain** — Currently cloud (OpenRouter), end-state: local ~27B model. Handles reasoning, date resolution, natural language understanding, and domain routing.
+- **TinyAgent** — Local Qwen 3 1.7B (via LM Studio). Handles deterministic tool selection and execution within a single domain.
 
-- `Bun.serve()` supports WebSockets, HTTPS, and routes. Don't use `express`.
-- `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
-- `Bun.redis` for Redis. Don't use `ioredis`.
-- `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- `WebSocket` is built-in. Don't use `ws`.
-- Prefer `Bun.file` over `node:fs`'s readFile/writeFile
-- Bun.$`ls` instead of execa.
+### End-State Vision
 
-## Testing
+Fully local, no cloud dependency. Both models run locally and do tool calling at different abstraction levels.
 
-Use `bun test` to run tests.
+### Progressive Disclosure / Domain Routing
 
-```ts#index.test.ts
-import { test, expect } from "bun:test";
+Tools are organized into a **taxonomy of domains**. BigBrain never sees individual tools — it only knows which domains exist and picks the right one. TinyAgent only receives the tool schemas for the selected domain (5-9 tools), keeping tool selection accurate for a 1.7B model.
 
-test("hello world", () => {
-  expect(1).toBe(1);
-});
+**Flow:**
+```
+User input → BigBrain (picks domain + formulates precise instruction)
+  → delegate_task({ domain: "productivity.calendar", instruction: "..." })
+  → TinyAgent (receives only calendar tools, picks the right one)
+  → Tool execution (AppleScript / shell) → Result → BigBrain → User
 ```
 
-## Frontend
+**Domain taxonomy (current + planned):**
 
-Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.
+| Domain | Status | Tools |
+|---|---|---|
+| `productivity.reminders` | Implemented | create, get, complete, update, delete, move, lists |
+| `productivity.calendar` | Planned | create_event, get_events, delete_event, update_event |
+| `productivity.notes` | Planned | create, search, append, delete |
+| `system.apps` | Planned | open app/url/file |
+| `system.files` | Planned | search (mdfind), info |
+| `system.clipboard` | Planned | read, write |
+| `system.status` | Planned | battery, disk, wifi, focus_mode |
+| `system.notify` | Planned | send notification, set timer |
+| `contacts` | Planned | search, get details |
 
-Server:
+### Key Constraints
 
-```ts#index.ts
-import index from "./index.html"
-
-Bun.serve({
-  routes: {
-    "/": index,
-    "/api/users/:id": {
-      GET: (req) => {
-        return new Response(JSON.stringify({ id: req.params.id }));
-      },
-    },
-  },
-  // optional websocket support
-  websocket: {
-    open: (ws) => {
-      ws.send("Hello, world!");
-    },
-    message: (ws, message) => {
-      ws.send(message);
-    },
-    close: (ws) => {
-      // handle close
-    }
-  },
-  development: {
-    hmr: true,
-    console: true,
-  }
-})
-```
-
-HTML files can import .tsx, .jsx or .js files directly and Bun's bundler will transpile & bundle automatically. `<link>` tags can point to stylesheets and Bun's CSS bundler will bundle.
-
-```html#index.html
-<html>
-  <body>
-    <h1>Hello, world!</h1>
-    <script type="module" src="./frontend.tsx"></script>
-  </body>
-</html>
-```
-
-With the following `frontend.tsx`:
-
-```tsx#frontend.tsx
-import React from "react";
-import { createRoot } from "react-dom/client";
-
-// import .css files directly and it works
-import './index.css';
-
-const root = createRoot(document.body);
-
-export default function Frontend() {
-  return <h1>Hello, world!</h1>;
-}
-
-root.render(<Frontend />);
-```
-
-Then, run index.ts
-
-```sh
-bun --hot ./index.ts
-```
-
-For more information, read the Bun API docs in `node_modules/bun-types/docs/**.mdx`.
+- TinyAgent should handle **5-9 tools per domain** max (1.7B model limitation).
+- BigBrain picks from **~8-10 domains** (feasible even for a 27B local model).
+- Each tool should be simple: one action, flat parameters, no nested objects.
+- Add one domain at a time: implement → generate training data → fine-tune → benchmark → next domain.

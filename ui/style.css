@@ -57,7 +57,71 @@ header h1 {
   border-radius: 12px;
   font-size: 14px;
   line-height: 1.5;
+}
+
+.msg.user,
+.msg.thinking,
+.msg.error {
   white-space: pre-wrap;
+}
+
+/* Markdown: tables */
+.msg table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  width: 100%;
+  font-size: 13px;
+}
+
+.msg th,
+.msg td {
+  border: 1px solid #444;
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.msg th {
+  background: #2a2a2a;
+  font-weight: 600;
+}
+
+/* Markdown: inline code */
+.msg code {
+  background: #2a2a2a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: "SF Mono", Menlo, monospace;
+  font-size: 13px;
+}
+
+/* Markdown: code blocks */
+.msg pre {
+  background: #161616;
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.msg pre code {
+  background: none;
+  padding: 0;
+}
+
+/* Markdown: bold */
+.msg strong {
+  font-weight: 600;
+  color: #fff;
+}
+
+/* Markdown: lists */
+.msg ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.msg li {
+  margin: 2px 0;
 }
 
 .msg.user {

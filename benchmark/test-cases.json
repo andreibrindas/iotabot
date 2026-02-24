@@ -1,58 +1,132 @@
 [
   {
     "input": "Remind me to review the proposal",
-    "expected_tool": "reminders_create"
+    "expected_tool": "reminders_create",
+    "domain": "reminders"
   },
   {
     "input": "What reminders do I have in my Work list?",
-    "expected_tool": "reminders_get"
+    "expected_tool": "reminders_get",
+    "domain": "reminders"
   },
   {
     "input": "Mark the grocery run as done",
-    "expected_tool": "reminders_complete"
+    "expected_tool": "reminders_complete",
+    "domain": "reminders"
   },
   {
     "input": "Change the invoice reminder to high priority",
-    "expected_tool": "reminders_update"
+    "expected_tool": "reminders_update",
+    "domain": "reminders"
   },
   {
     "input": "What lists do I have?",
-    "expected_tool": "reminders_get_lists"
+    "expected_tool": "reminders_get_lists",
+    "domain": "reminders"
   },
   {
     "input": "How's the weather today?",
-    "expected_tool": null
+    "expected_tool": null,
+    "domain": "reminders"
   },
   {
     "input": "Create a list called HomeLab",
-    "expected_tool": "reminders_create_list"
+    "expected_tool": "reminders_create_list",
+    "domain": "reminders"
   },
   {
     "input": "Make a new Shopping list",
-    "expected_tool": "reminders_create_list"
+    "expected_tool": "reminders_create_list",
+    "domain": "reminders"
   },
   {
     "input": "Delete the clean server reminder",
-    "expected_tool": "reminders_delete"
+    "expected_tool": "reminders_delete",
+    "domain": "reminders"
   },
   {
     "input": "Delete the dentist appointment reminder",
-    "expected_tool": "reminders_delete"
+    "expected_tool": "reminders_delete",
+    "domain": "reminders"
   },
   {
     "input": "Move clean server to the Work list",
-    "expected_tool": "reminders_move"
+    "expected_tool": "reminders_move",
+    "domain": "reminders"
   },
   {
     "input": "Move the grocery reminder to my Personal list",
-    "expected_tool": "reminders_move"
+    "expected_tool": "reminders_move",
+    "domain": "reminders"
   },
   {
     "input": "Delete the HomeLab list",
-    "expected_tool": "reminders_delete_list"
+    "expected_tool": "reminders_delete_list",
+    "domain": "reminders"
   },
   {
     "input": "Remove my old Shopping list",
-    "expected_tool": "reminders_delete_list"
+    "expected_tool": "reminders_delete_list",
+    "domain": "reminders"
+  },
+  {
+    "input": "What calendars do I have?",
+    "expected_tool": "calendar_get_calendars",
+    "domain": "calendar"
+  },
+  {
+    "input": "Show me my available calendars",
+    "expected_tool": "calendar_get_calendars",
+    "domain": "calendar"
+  },
+  {
+    "input": "Create a meeting called Team Standup on 2026-02-25T10:00:00 to 2026-02-25T11:00:00",
+    "expected_tool": "calendar_create_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "Add an event titled Lunch with Sarah from 2026-02-26T12:00:00 to 2026-02-26T13:00:00 on my Personal calendar",
+    "expected_tool": "calendar_create_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "What events do I have from 2026-02-24T00:00:00 to 2026-02-28T23:59:59?",
+    "expected_tool": "calendar_get_events",
+    "domain": "calendar"
+  },
+  {
+    "input": "Show my schedule from 2026-03-01T00:00:00 to 2026-03-07T23:59:59 on my Work calendar",
+    "expected_tool": "calendar_get_events",
+    "domain": "calendar"
+  },
+  {
+    "input": "Update the Team Standup event near 2026-02-25 to start at 2026-02-25T09:00:00",
+    "expected_tool": "calendar_update_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "Change the Lunch with Sarah event near 2026-02-26 to add location Cafe Roma",
+    "expected_tool": "calendar_update_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "Delete the dentist appointment near 2026-03-01",
+    "expected_tool": "calendar_delete_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "Remove the Team Standup event near 2026-02-25",
+    "expected_tool": "calendar_delete_event",
+    "domain": "calendar"
+  },
+  {
+    "input": "Find events matching dentist",
+    "expected_tool": "calendar_search_events",
+    "domain": "calendar"
+  },
+  {
+    "input": "Search for meetings with Sarah",
+    "expected_tool": "calendar_search_events",
+    "domain": "calendar"
   }
 ]

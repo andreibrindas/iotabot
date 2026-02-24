@@ -9,6 +9,14 @@ import {
   remindersMove,
   remindersDeleteList,
 } from "./apple-reminders";
+import {
+  calendarGetCalendars,
+  calendarCreateEvent,
+  calendarGetEvents,
+  calendarUpdateEvent,
+  calendarDeleteEvent,
+  calendarSearchEvents,
+} from "./apple-calendar";
 
 type ToolFn = (args: any) => Promise<any>;
 
@@ -22,6 +30,12 @@ const toolMap: Record<string, ToolFn> = {
   reminders_delete: remindersDelete,
   reminders_move: remindersMove,
   reminders_delete_list: remindersDeleteList,
+  calendar_get_calendars: calendarGetCalendars,
+  calendar_create_event: calendarCreateEvent,
+  calendar_get_events: calendarGetEvents,
+  calendar_update_event: calendarUpdateEvent,
+  calendar_delete_event: calendarDeleteEvent,
+  calendar_search_events: calendarSearchEvents,
 };
 
 export async function executeTool(

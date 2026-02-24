@@ -1,6 +1,8 @@
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
+import { registerDomain, getDomainSummaries } from "./domains";
+import type { DomainName } from "./domains";
 
-export const toolSchemas: ChatCompletionTool[] = [
+export const reminderToolSchemas: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
@@ -189,24 +191,46 @@ export const toolSchemas: ChatCompletionTool[] = [
   },
 ];
 
-export const metaToolSchema: ChatCompletionTool[] = [
-  {
-    type: "function",
-    function: {
-      name: "delegate_task",
-      description:
-        "Delegate a reminders task to the execution agent. Provide a clear, specific instruction with all resolved values (exact ISO 8601 dates, list names, reminder titles).",
-      parameters: {
-        type: "object",
-        properties: {
-          instruction: {
-            type: "string",
-            description:
-              "A precise instruction. Include concrete values: exact ISO dates (not 'tomorrow'), exact titles, exact list names.",
+// Register reminders domain
+registerDomain({
+  name: "reminders",
+  label: "Apple Reminders",
+  description: "Create, read, update, delete, and move reminders. Manage reminder lists.",
+  schemas: reminderToolSchemas,
+});
+
+// Backward compat: toolSchemas is the same as reminderToolSchemas
+export const toolSchemas = reminderToolSchemas;
+
+export function buildMetaToolSchema(): ChatCompletionTool[] {
+  const summaries = getDomainSummaries();
+  const domainNames = summaries.map((s) => s.name);
+
+  return [
+    {
+      type: "function",
+      function: {
+        name: "delegate_task",
+        description:
+          "Delegate a task to the execution agent. Provide the target domain and a clear, specific instruction with all resolved values (exact ISO 8601 dates, names, titles).",
+        parameters: {
+          type: "object",
+          properties: {
+            domain: {
+              type: "string",
+              enum: domainNames,
+              description: "The domain to route this task to.",
+            },
+            instruction: {
+              type: "string",
+              description:
+                "A precise instruction. Include concrete values: exact ISO dates (not 'tomorrow'), exact titles, exact names.",
+            },
           },
+          required: ["domain", "instruction"],
         },
-        required: ["instruction"],
       },
     },
-  },
-];
+  ];
+}
+

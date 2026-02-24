@@ -1,9 +1,14 @@
 import { BigBrain } from "./llm/big-brain";
 import { TinyAgent } from "./llm/tiny-agent";
 import { executeTool } from "./tools/executor";
-import { toolSchemas } from "./tools/schemas";
+import { getDomainSchemas } from "./tools/domains";
+import type { DomainName } from "./tools/domains";
 import { logInteraction } from "./logger";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
+
+// Side-effect imports: register domains
+import "./tools/schemas";
+import "./tools/apple-calendar-schemas";
 
 const MAX_ITERATIONS = 10;
 const brain = new BigBrain();
@@ -15,7 +20,7 @@ export async function handleMessage(
 ): Promise<string> {
   conversationHistory.push({ role: "user", content: userInput });
 
-  const allToolResults: Array<{ name: string; args: any; result: any; delegation?: string }> = [];
+  const allToolResults: Array<{ name: string; args: any; result: any; delegation?: string; domain?: string }> = [];
   let iterations = 0;
 
   while (iterations < MAX_ITERATIONS) {
@@ -57,11 +62,13 @@ export async function handleMessage(
       let toolResult: unknown;
 
       if (toolCall.function.name === "delegate_task") {
+        const domain = (args.domain as DomainName) ?? "reminders";
         const instruction = args.instruction as string;
-        console.log("[Orchestrator] delegate_task:", instruction);
+        console.log(`[Orchestrator] delegate_task (${domain}):`, instruction);
 
         try {
-          const resolved = await tinyAgent.resolve(instruction, toolSchemas);
+          const domainSchemas = getDomainSchemas(domain);
+          const resolved = await tinyAgent.resolve(instruction, domainSchemas, domain);
           console.log("[Orchestrator] TinyAgent resolved:", resolved.toolName, resolved.args);
 
           if (resolved.toolName === null) {
@@ -71,6 +78,7 @@ export async function handleMessage(
               args: { instruction },
               result: toolResult,
               delegation: instruction,
+              domain,
             });
           } else {
             toolResult = await executeTool(resolved.toolName, resolved.args);
@@ -80,6 +88,7 @@ export async function handleMessage(
               args: resolved.args,
               result: toolResult,
               delegation: instruction,
+              domain,
             });
           }
         } catch (err) {
@@ -90,6 +99,7 @@ export async function handleMessage(
             args: { instruction },
             result: toolResult,
             delegation: instruction,
+            domain,
           });
         }
       } else {

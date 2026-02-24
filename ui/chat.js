@@ -6,10 +6,68 @@ let ws;
 let reconnectDelay = 1000;
 const MAX_RECONNECT_DELAY = 30000;
 
+function renderMarkdown(text) {
+  // Escape HTML first
+  let html = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+  // Tables: detect lines starting with |
+  html = html.replace(
+    /((?:^\|.+\|$\n?)+)/gm,
+    (tableBlock) => {
+      const rows = tableBlock.trim().split("\n").filter((r) => r.trim());
+      // Skip separator rows (|---|---|)
+      const dataRows = rows.filter((r) => !/^\|[\s\-:|]+\|$/.test(r));
+      if (dataRows.length === 0) return tableBlock;
+      const trs = dataRows.map((row, i) => {
+        const cells = row.split("|").slice(1, -1);
+        const tag = i === 0 ? "th" : "td";
+        return "<tr>" + cells.map((c) => `<${tag}>${c.trim()}</${tag}>`).join("") + "</tr>";
+      });
+      return '<table>' + trs.join("") + "</table>";
+    },
+  );
+
+  // Code blocks (```...```)
+  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>');
+
+  // Inline code
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  // Bold
+  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+
+  // Italic
+  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+
+  // Unordered lists (lines starting with - )
+  html = html.replace(
+    /((?:^- .+$\n?)+)/gm,
+    (block) => {
+      const items = block.trim().split("\n").map((l) => `<li>${l.replace(/^- /, "")}</li>`);
+      return "<ul>" + items.join("") + "</ul>";
+    },
+  );
+
+  // Line breaks (preserve newlines outside of block elements)
+  html = html.replace(/\n/g, "<br>");
+  // Clean up extra <br> around block elements
+  html = html.replace(/<br>(<\/?(?:table|ul|pre|tr|th|td|li)>)/g, "$1");
+  html = html.replace(/(<\/?(?:table|ul|pre|tr|th|td|li)>)<br>/g, "$1");
+
+  return html;
+}
+
 function addMessage(text, type = "agent") {
   const div = document.createElement("div");
   div.className = `msg ${type}`;
-  div.textContent = text;
+  if (type === "agent") {
+    div.innerHTML = renderMarkdown(text);
+  } else {
+    div.textContent = text;
+  }
   messages.appendChild(div);
   messages.scrollTop = messages.scrollHeight;
   return div;

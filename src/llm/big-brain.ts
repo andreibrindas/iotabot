@@ -1,5 +1,6 @@
 import OpenAI from "openai";
-import { metaToolSchema } from "../tools/schemas";
+import { buildMetaToolSchema } from "../tools/schemas";
+import { getDomainSummaries } from "../tools/domains";
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessage,
@@ -23,31 +24,71 @@ function getSystemPrompt(): string {
 
   const isoDate = now.toISOString();
 
-  return `You are a personal admin assistant that manages Apple Reminders.
+  // Compute timezone offset dynamically (handles EET +02:00 / EEST +03:00)
+  const utcDate = new Date(now.toLocaleString("en-US", { timeZone: "UTC" }));
+  const tzDate = new Date(now.toLocaleString("en-US", { timeZone: tz }));
+  const offsetMinutes = (tzDate.getTime() - utcDate.getTime()) / 60000;
+  const offsetSign = offsetMinutes >= 0 ? "+" : "-";
+  const offsetH = String(Math.floor(Math.abs(offsetMinutes) / 60)).padStart(2, "0");
+  const offsetM = String(Math.abs(offsetMinutes) % 60).padStart(2, "0");
+  const tzOffsetStr = `${offsetSign}${offsetH}:${offsetM}`;
+
+  // Compute week boundaries (Monday–Sunday) in the user's timezone
+  const localNow = new Date(now.toLocaleString("en-US", { timeZone: tz }));
+  const dayOfWeek = localNow.getDay(); // 0=Sun, 1=Mon, ...
+  const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(localNow);
+  monday.setDate(localNow.getDate() + mondayOffset);
+  monday.setHours(0, 0, 0, 0);
+  const sunday = new Date(monday);
+  sunday.setDate(monday.getDate() + 6);
+  sunday.setHours(23, 59, 59, 0);
+
+  const fmtDate = (d: Date) =>
+    d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const fmtISO = (d: Date, hours: number, minutes: number, seconds: number) => {
+    const year = d.getFullYear();
+    const month = pad2(d.getMonth() + 1);
+    const day = pad2(d.getDate());
+    return `${year}-${month}-${day}T${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}${tzOffsetStr}`;
+  };
+
+  const weekStartISO = fmtISO(monday, 0, 0, 0);
+  const weekEndISO = fmtISO(sunday, 23, 59, 59);
+
+  // Build domains section dynamically from registry
+  const summaries = getDomainSummaries();
+  const domainsSection = summaries
+    .map((s) => `- "${s.name}" (${s.label}): ${s.description}`)
+    .join("\n");
+
+  return `You are a personal admin assistant that manages Apple Reminders and Apple Calendar.
 
 CRITICAL — DATE CONTEXT:
 - TODAY is ${humanDate} (${isoDate}).
 - The year is ${now.getFullYear()}. NOT 2024. NOT 2025. It is ${now.getFullYear()}.
 - The user's timezone is ${tz}.
+- THIS WEEK (Monday–Sunday): ${fmtDate(monday)} to ${fmtDate(sunday)} (${weekStartISO} to ${weekEndISO}).
+- When the user says "this week", use EXACTLY the week range above.
 - When the user says relative dates like "next Tuesday", "tomorrow", "next week", you MUST calculate the exact ISO 8601 date from TODAY's date above.
 - All dates MUST be in ${now.getFullYear()} or later. Never use past dates.
 
-CAPABILITIES (use delegate_task for these):
-- Create a reminder (with optional list, due date, notes, priority)
-- Get reminders (optionally filtered by list or completion status)
-- Mark a reminder as completed
-- Update a reminder's title, due date, notes, or priority
-- Delete a reminder
-- Get all reminder lists
-- Create a new reminder list
-- Delete a reminder list
-- Move a reminder to a different list
+DOMAINS (use delegate_task with the correct domain):
+${domainsSection}
+
+CALENDAR INSTRUCTIONS:
+- When creating events, if no duration is specified assume 1 hour (end = start + 1hr).
+- If the user doesn't specify a calendar name, omit calendar_name and the default calendar will be used.
+- If the user's request is ambiguous about which calendar to use, ask them.
+- Always resolve start and end dates/times to exact ISO 8601 before delegating.
 
 INSTRUCTIONS:
-- For actionable requests, call delegate_task with a precise instruction containing all resolved values (exact ISO dates, exact titles, exact list names).
+- For actionable requests, call delegate_task with the correct domain and a precise instruction containing all resolved values (exact ISO dates, exact titles, exact names).
 - For greetings, small talk, or out-of-scope requests, respond directly without calling delegate_task.
 - Be concise.
-- You can only manage reminders — if asked about anything else, say so politely.`;
+- You can manage reminders and calendar events — if asked about anything else, say so politely.`;
 }
 
 export class BigBrain {
@@ -71,6 +112,7 @@ export class BigBrain {
   async chat(messages: ChatCompletionMessageParam[]) {
     const systemPrompt = getSystemPrompt();
     console.log("[BigBrain] System prompt date:", systemPrompt.match(/TODAY is .+\)/)?.[0]);
+    console.log("[BigBrain] This week:", systemPrompt.match(/THIS WEEK .+\)/)?.[0]);
     console.log("[BigBrain] Model:", this.model);
     console.log("[BigBrain] Messages count:", messages.length);
 
@@ -83,7 +125,7 @@ export class BigBrain {
       model: this.model,
       max_tokens: 1024,
       messages: fullMessages,
-      tools: metaToolSchema,
+      tools: buildMetaToolSchema(),
     });
   }
 
