@@ -4,16 +4,26 @@ import type { ModelStats } from "./llm/tiny-agent";
 import { executeTool } from "./tools/executor";
 import { getDomainSchemas } from "./tools/domains";
 import type { DomainName } from "./tools/domains";
+import { isConfirmable, getConfirmableConfig } from "./tools/confirmable";
 import { logInteraction } from "./logger";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 
 // Side-effect imports: register domains
 import "./tools/schemas";
 import "./tools/apple-calendar-schemas";
+import "./tools/obsidian-schemas";
 
 const MAX_ITERATIONS = 10;
 const brain = new BigBrain();
 const tinyAgent = new TinyAgent();
+
+export interface ConfirmationPayload {
+  actionId: string;
+  tool: string;
+  title: string;
+  noteId?: string;
+  message: string;
+}
 
 export interface MessageResult {
   text: string;
@@ -21,6 +31,11 @@ export interface MessageResult {
     bigBrain: ModelStats[];
     tinyAgent: ModelStats[];
     totalDurationMs: number;
+  };
+  confirmation?: ConfirmationPayload;
+  _pendingActionData?: {
+    resolvedMeta: Record<string, unknown>;
+    toolName: string;
   };
 }
 
@@ -35,6 +50,7 @@ export async function handleMessage(
   const tinyAgentStats: ModelStats[] = [];
   const totalStart = performance.now();
   let iterations = 0;
+  let pendingConfirmation: { confirmation: ConfirmationPayload; _pendingActionData: MessageResult["_pendingActionData"] } | undefined;
 
   while (iterations < MAX_ITERATIONS) {
     iterations++;
@@ -80,6 +96,7 @@ export async function handleMessage(
           tinyAgent: tinyAgentStats,
           totalDurationMs: Math.round(performance.now() - totalStart),
         },
+        ...pendingConfirmation,
       };
     }
 
@@ -121,8 +138,41 @@ export async function handleMessage(
               delegation: instruction,
               domain,
             });
+          } else if (isConfirmable(resolved.toolName)) {
+            const config = getConfirmableConfig(resolved.toolName)!;
+            const { confirmMessage, resolvedMeta } = await config.resolve(resolved.args);
+            const actionId = crypto.randomUUID();
+
+            toolResult = {
+              status: "pending_confirmation",
+              message: confirmMessage,
+              actionId,
+            };
+
+            pendingConfirmation = {
+              confirmation: {
+                actionId,
+                tool: resolved.toolName,
+                title: (resolvedMeta.title as string) ?? "",
+                noteId: (resolvedMeta.noteId as string) ?? undefined,
+                message: confirmMessage,
+              },
+              _pendingActionData: {
+                resolvedMeta,
+                toolName: resolved.toolName,
+              },
+            };
+
+            allToolResults.push({
+              name: resolved.toolName,
+              args: resolved.args,
+              result: toolResult,
+              delegation: instruction,
+              domain,
+            });
           } else {
             toolResult = await executeTool(resolved.toolName, resolved.args);
+            console.log("[Orchestrator] Tool result:", JSON.stringify(toolResult).slice(0, 500));
 
             allToolResults.push({
               name: resolved.toolName,

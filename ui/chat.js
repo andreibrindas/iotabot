@@ -147,14 +147,35 @@ function connect() {
   };
 
   ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+
+    // Handle action results (confirm/cancel responses)
+    if (data.type === "action_result") {
+      handleActionResult(data);
+      return;
+    }
+
     const thinking = messages.querySelector(".thinking");
     if (thinking) thinking.remove();
 
-    const data = JSON.parse(event.data);
     const msgDiv = addMessage(data.text, data.type === "error" ? "error" : "agent");
     if (data.stats && data.type !== "error") {
       addStatsBar(msgDiv, data.stats);
     }
+
+    // Render confirmation card if present
+    if (data.confirmation) {
+      const card = renderConfirmationCard(data.confirmation);
+      // Insert after the stats bar if it exists, otherwise after the message
+      const statsBar = msgDiv.nextElementSibling;
+      if (statsBar && statsBar.classList.contains("stats-bar")) {
+        statsBar.after(card);
+      } else {
+        msgDiv.after(card);
+      }
+      messages.scrollTop = messages.scrollHeight;
+    }
+
     input.disabled = false;
     input.focus();
   };
@@ -187,3 +208,78 @@ form.addEventListener("submit", (e) => {
 
   addMessage("Thinking...", "thinking");
 });
+
+// --- Confirmation UI ---
+
+function escapeHtml(text) {
+  const div = document.createElement("div");
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function renderConfirmationCard(confirmation) {
+  const card = document.createElement("div");
+  card.className = "confirmation-card";
+  card.dataset.actionId = confirmation.actionId;
+
+  card.innerHTML =
+    `<span class="confirmation-icon">&#9888;</span>` +
+    `<div class="confirmation-body">` +
+      `<span class="confirmation-message">${escapeHtml(confirmation.message)}</span>` +
+      `<div class="confirmation-actions">` +
+        `<button class="btn-confirm-delete">Delete</button>` +
+        `<button class="btn-confirm-cancel">Cancel</button>` +
+      `</div>` +
+    `</div>`;
+
+  card.querySelector(".btn-confirm-delete").addEventListener("click", () => {
+    setCardPending(card, "Deleting...");
+    sendAction("confirm_action", confirmation.actionId);
+  });
+
+  card.querySelector(".btn-confirm-cancel").addEventListener("click", () => {
+    setCardPending(card, "Cancelling...");
+    sendAction("cancel_action", confirmation.actionId);
+  });
+
+  return card;
+}
+
+function sendAction(type, actionId) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type, actionId }));
+  }
+}
+
+function setCardPending(card, text) {
+  const actions = card.querySelector(".confirmation-actions");
+  if (actions) {
+    actions.innerHTML = `<span class="confirmation-pending">${escapeHtml(text)}</span>`;
+  }
+}
+
+function handleActionResult(data) {
+  const cards = document.querySelectorAll(".confirmation-card");
+  let card = null;
+  for (const c of cards) {
+    if (c.dataset.actionId === data.actionId) { card = c; break; }
+  }
+  if (!card) return;
+
+  const actions = card.querySelector(".confirmation-actions");
+  if (!actions) return;
+
+  if (data.status === "executed") {
+    card.classList.add("confirmed");
+    actions.innerHTML = `<span class="confirmation-done">Deleted</span>`;
+  } else if (data.status === "cancelled") {
+    card.classList.add("cancelled");
+    actions.innerHTML = `<span class="confirmation-cancelled">Cancelled</span>`;
+  } else if (data.status === "expired") {
+    card.classList.add("expired");
+    actions.innerHTML = `<span class="confirmation-expired">Expired</span>`;
+  } else if (data.status === "error") {
+    card.classList.add("expired");
+    actions.innerHTML = `<span class="confirmation-expired">Error: ${escapeHtml(data.message || "Unknown error")}</span>`;
+  }
+}

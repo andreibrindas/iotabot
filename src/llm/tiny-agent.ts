@@ -7,6 +7,8 @@ const domainSystemPrompts: Record<DomainName, string> = {
     "You are a tool-calling agent for Apple Reminders. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
   calendar:
     "You are a tool-calling agent for Apple Calendar. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool.",
+  notes:
+    "You are a tool-calling agent for Obsidian Notes. You receive a single instruction and must call exactly one tool to fulfill it. Do not respond with text — always call a tool. When creating or appending, include the full content from the instruction. Preserve [[wiki-links]] and #tags exactly as given.",
 };
 
 export interface ModelStats {

@@ -17,10 +17,21 @@ import {
   calendarDeleteEvent,
   calendarSearchEvents,
 } from "./apple-calendar";
+import {
+  notesSearch,
+  notesRead,
+  notesCreate,
+  notesAppend,
+  notesDelete,
+  notesMove,
+  notesGetFolders,
+  notesOpen,
+} from "./obsidian";
+import { isConfirmable } from "./confirmable";
 
 type ToolFn = (args: any) => Promise<any>;
 
-const toolMap: Record<string, ToolFn> = {
+const staticTools: Record<string, ToolFn> = {
   reminders_create: remindersCreate,
   reminders_get: remindersGet,
   reminders_complete: remindersComplete,
@@ -38,11 +49,31 @@ const toolMap: Record<string, ToolFn> = {
   calendar_search_events: calendarSearchEvents,
 };
 
+const notesTools: Record<string, ToolFn> = {
+  notes_search: notesSearch,
+  notes_read: notesRead,
+  notes_create: notesCreate,
+  notes_append: notesAppend,
+  notes_delete: notesDelete,
+  notes_move: notesMove,
+  notes_get_folders: notesGetFolders,
+  notes_open: notesOpen,
+};
+
+function getToolFn(name: string): ToolFn | undefined {
+  // Check static tools first, then conditionally check notes tools
+  return staticTools[name] ?? (process.env.OBSIDIAN_VAULT_PATH ? notesTools[name] : undefined);
+}
+
 export async function executeTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const fn = toolMap[name];
+  // Confirmable tools must go through the confirmation flow, not direct execution
+  if (isConfirmable(name)) {
+    return { error: `Tool "${name}" requires confirmation. Use the confirmation flow.` };
+  }
+  const fn = getToolFn(name);
   if (!fn) {
     return { error: `Unknown tool: ${name}` };
   }

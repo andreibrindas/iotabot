@@ -1,6 +1,6 @@
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
 
-export type DomainName = "reminders" | "calendar";
+export type DomainName = "reminders" | "calendar" | "notes";
 
 export interface DomainConfig {
   name: DomainName;

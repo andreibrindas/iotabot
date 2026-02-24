@@ -1,6 +1,20 @@
 import { handleMessage } from "./orchestrator";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { join } from "path";
+import {
+  addPendingAction,
+  claimPendingAction,
+  removePendingAction,
+  removeSessionActions,
+} from "./pending-actions";
+import { getConfirmableConfig } from "./tools/confirmable";
+
+// Conditional RAG init (non-blocking)
+if (process.env.OBSIDIAN_VAULT_PATH) {
+  import("./rag/index").then(({ initRAG }) => {
+    initRAG(process.env.OBSIDIAN_VAULT_PATH!).catch(console.error);
+  });
+}
 
 const UI_DIR = join(import.meta.dir, "..", "ui");
 
@@ -53,7 +67,60 @@ const server = Bun.serve<WsData>({
 
     async message(ws, message) {
       const { sessionId } = ws.data;
-      const userInput = String(message);
+      const raw = String(message);
+
+      // Try parsing as JSON for action messages; fall back to plain text
+      let parsed: { type?: string; actionId?: string } | null = null;
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj.type === "string") parsed = obj;
+      } catch {
+        // plain text message — handled below
+      }
+
+      // --- Handle confirm / cancel actions ---
+      if (parsed?.type === "confirm_action" || parsed?.type === "cancel_action") {
+        const { actionId } = parsed;
+        if (!actionId) {
+          ws.send(JSON.stringify({ type: "action_result", status: "error", message: "Missing actionId" }));
+          return;
+        }
+
+        // Atomically claim the action (prevents double-confirm race)
+        const action = claimPendingAction(actionId);
+        if (!action) {
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "expired" }));
+          return;
+        }
+
+        if (action.sessionId !== sessionId) {
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "error", message: "Session mismatch" }));
+          return;
+        }
+
+        if (parsed.type === "cancel_action") {
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "cancelled" }));
+          return;
+        }
+
+        // confirm_action — execute the pre-resolved action
+        const config = getConfirmableConfig(action.toolName);
+        if (!config) {
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "error", message: "Unknown tool" }));
+          return;
+        }
+
+        try {
+          const result = await config.execute(action.resolvedMeta);
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "executed", result }));
+        } catch (err) {
+          ws.send(JSON.stringify({ type: "action_result", actionId, status: "error", message: String(err) }));
+        }
+        return;
+      }
+
+      // --- Normal chat message ---
+      const userInput = parsed ? JSON.stringify(parsed) : raw;
 
       if (processing.has(sessionId)) {
         ws.send(
@@ -71,7 +138,30 @@ const server = Bun.serve<WsData>({
       processing.add(sessionId);
       try {
         const result = await handleMessage(userInput, history);
-        ws.send(JSON.stringify({ type: "response", text: result.text, stats: result.stats }));
+
+        // Register pending action if confirmation was generated
+        if (result.confirmation && result._pendingActionData) {
+          addPendingAction({
+            actionId: result.confirmation.actionId,
+            sessionId,
+            toolName: result._pendingActionData.toolName,
+            resolvedMeta: result._pendingActionData.resolvedMeta,
+            confirmMessage: result.confirmation.message,
+            createdAt: Date.now(),
+          });
+        }
+
+        // Build response — strip internal _pendingActionData
+        const response: Record<string, unknown> = {
+          type: "response",
+          text: result.text,
+          stats: result.stats,
+        };
+        if (result.confirmation) {
+          response.confirmation = result.confirmation;
+        }
+
+        ws.send(JSON.stringify(response));
       } catch (err) {
         console.error("Error:", err);
         ws.send(
@@ -89,6 +179,7 @@ const server = Bun.serve<WsData>({
       const { sessionId } = ws.data;
       sessions.delete(sessionId);
       processing.delete(sessionId);
+      removeSessionActions(sessionId);
       console.log(`[${sessionId.slice(0, 8)}] Disconnected`);
     },
   },

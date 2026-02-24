@@ -63,8 +63,20 @@ function getSystemPrompt(): string {
   const domainsSection = summaries
     .map((s) => `- "${s.name}" (${s.label}): ${s.description}`)
     .join("\n");
+  const domainLabels = summaries.map((s) => s.label);
+  const hasNotes = summaries.some((s) => s.name === "notes");
 
-  return `You are a personal admin assistant that manages Apple Reminders and Apple Calendar.
+  const notesInstructions = hasNotes
+    ? `
+NOTES (OBSIDIAN) INSTRUCTIONS:
+- Use [[wiki-links]] to reference other notes when creating or appending content.
+- Use notes_append to add content to an existing note (not notes_create).
+- Search queries should be natural language — the search is semantic, not keyword-based.
+- Include #tags in frontmatter when creating notes if relevant.
+`
+    : "";
+
+  return `You are a personal admin assistant that manages ${domainLabels.join(" and ")}.
 
 CRITICAL — DATE CONTEXT:
 - TODAY is ${humanDate} (${isoDate}).
@@ -73,7 +85,8 @@ CRITICAL — DATE CONTEXT:
 - THIS WEEK (Monday–Sunday): ${fmtDate(monday)} to ${fmtDate(sunday)} (${weekStartISO} to ${weekEndISO}).
 - When the user says "this week", use EXACTLY the week range above.
 - When the user says relative dates like "next Tuesday", "tomorrow", "next week", you MUST calculate the exact ISO 8601 date from TODAY's date above.
-- All dates MUST be in ${now.getFullYear()} or later. Never use past dates.
+- When CREATING reminders or events, dates MUST be in ${now.getFullYear()} or later. Do not schedule things in the past.
+- When SEARCHING notes or retrieving information, past dates are perfectly fine — the user may ask about past plans, events, or records.
 
 DOMAINS (use delegate_task with the correct domain):
 ${domainsSection}
@@ -83,12 +96,12 @@ CALENDAR INSTRUCTIONS:
 - If the user doesn't specify a calendar name, omit calendar_name and the default calendar will be used.
 - If the user's request is ambiguous about which calendar to use, ask them.
 - Always resolve start and end dates/times to exact ISO 8601 before delegating.
-
+${notesInstructions}
 INSTRUCTIONS:
 - For actionable requests, call delegate_task with the correct domain and a precise instruction containing all resolved values (exact ISO dates, exact titles, exact names).
 - For greetings, small talk, or out-of-scope requests, respond directly without calling delegate_task.
 - Be concise.
-- You can manage reminders and calendar events — if asked about anything else, say so politely.`;
+- You can manage ${domainLabels.join(", ").replace(/, ([^,]*)$/, ", and $1")} — if asked about anything else, say so politely.`;
 }
 
 export class BigBrain {
