@@ -1,17 +1,34 @@
-import { sendWsMessage } from "./run-test";
+// Integration test orchestration scaffolding
+// Spawns a separate `claude --print` process per test category
+
+import { join } from "path";
 import {
   remindersGetLists,
   remindersGet,
   remindersCreate,
+  remindersCreateList,
+  remindersDeleteList,
 } from "../src/tools/apple-reminders";
-import { join } from "path";
+import {
+  calendarGetCalendars,
+  calendarGetEvents,
+  calendarDeleteEvent,
+} from "../src/tools/apple-calendar";
+import {
+  buildPrompt,
+  CATEGORIES,
+  STYLES,
+  type SharedState,
+  type Style,
+  type CategoryDef,
+} from "./prompts";
 
-const TS = process.env.TEST_TS || "0";
-const LOG_FILE = join(import.meta.dir, "..", "logs", "interactions.jsonl");
+// ─── Types ───
 
 interface TestResult {
   num: number;
   tool: string;
+  style: string;
   prompt: string;
   delegation: string;
   expected: string;
@@ -19,389 +36,585 @@ interface TestResult {
   result: "PASS" | "FAIL";
 }
 
-const results: TestResult[] = [];
-let testNum = 0;
+interface CategoryOutput {
+  category: string;
+  results: TestResult[];
+  produced_state: Record<string, unknown>;
+}
 
-async function getLastDelegation(): Promise<string> {
+interface CategoryRun {
+  category: CategoryDef;
+  results: TestResult[];
+  durationMs: number;
+  error?: string;
+}
+
+// ─── Constants ───
+
+const PROJECT_DIR = join(import.meta.dir, "..");
+const RESULTS_DIR = join(import.meta.dir, "results");
+const TMP_DIR = "/tmp";
+const CATEGORY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes per category
+
+// ─── Style distribution ───
+
+function assignStyles(categories: CategoryDef[]): Map<string, Style[]> {
+  const map = new Map<string, Style[]>();
+  let styleIdx = 0;
+
+  for (const cat of categories) {
+    const assigned: Style[] = [];
+    for (let i = 0; i < cat.testCount; i++) {
+      assigned.push(STYLES[styleIdx % STYLES.length]!);
+      styleIdx++;
+    }
+    map.set(cat.id, assigned);
+  }
+
+  return map;
+}
+
+// ─── Preflight checks ───
+
+async function checkApp(): Promise<boolean> {
   try {
-    const file = Bun.file(LOG_FILE);
-    const text = await file.text();
-    const lines = text.trim().split("\n");
-    const last = JSON.parse(lines[lines.length - 1]!);
-    const toolCalls = last.tool_calls ?? [];
-    if (toolCalls.length === 0) return "N/A (direct response)";
-    return toolCalls.map((tc: any) => tc.delegation ?? "N/A").join("; ");
+    const ws = new WebSocket("ws://localhost:3000/ws");
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { ws.close(); resolve(false); }, 3000);
+      ws.onopen = () => { clearTimeout(timer); ws.close(); resolve(true); };
+      ws.onerror = () => { clearTimeout(timer); resolve(false); };
+    });
   } catch {
-    return "N/A (log read failed)";
+    return false;
   }
 }
 
-function record(
-  tool: string,
-  prompt: string,
-  delegation: string,
-  expected: string,
-  actual: string,
-  pass: boolean,
-) {
-  testNum++;
-  results.push({
-    num: testNum,
-    tool,
-    prompt,
-    delegation,
-    expected,
-    actual,
-    result: pass ? "PASS" : "FAIL",
+async function checkLmStudio(): Promise<boolean> {
+  try {
+    const baseUrl = process.env.TINY_AGENT_BASE_URL || "http://localhost:1234/v1";
+    const resp = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(3000) });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+// ─── Setup ───
+
+async function setup(ts: string): Promise<void> {
+  console.log("Setting up test lists...");
+  await remindersCreateList({ name: `IntTest_Main_${ts}` });
+  await remindersCreateList({ name: `IntTest_Move_${ts}` });
+  console.log(`  Created IntTest_Main_${ts} and IntTest_Move_${ts}`);
+}
+
+// ─── Pre-setup for specific categories ───
+
+async function preCategorySetup(categoryId: string, state: SharedState): Promise<void> {
+  if (categoryId === "reminders_delete") {
+    console.log("  Pre-creating throwaway reminders for delete tests...");
+    await remindersCreate({ title: "IntTest_trash_one", list_name: state.mainList });
+    await remindersCreate({ title: "IntTest_trash_two", list_name: state.mainList });
+  }
+}
+
+// ─── Spawn claude --print for a category ───
+
+async function runCategory(
+  category: CategoryDef,
+  state: SharedState,
+  styles: Style[],
+  ts: string,
+): Promise<CategoryOutput> {
+  const tmpFile = join(TMP_DIR, `inttest_${ts}_${category.id}.json`);
+  const prompt = buildPrompt(category, state, styles, tmpFile);
+
+  const proc = Bun.spawn(
+    ["claude", "--print", "--dangerously-skip-permissions", "-p", prompt],
+    {
+      cwd: PROJECT_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+
+  // Race stdout/stderr reads against timeout
+  const readOutput = async () => {
+    const stdout = await new Response(proc.stdout).text();
+    const stderr = await new Response(proc.stderr).text();
+    const exitCode = await proc.exited;
+    return { stdout, stderr, exitCode };
+  };
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    setTimeout(() => {
+      try { proc.kill(); } catch {}
+      reject(new Error(`Timed out after ${CATEGORY_TIMEOUT_MS / 1000}s`));
+    }, CATEGORY_TIMEOUT_MS);
   });
-  console.log(`  ${pass ? "PASS" : "FAIL"} #${testNum}: ${prompt.slice(0, 60)}`);
-  if (delegation !== "N/A (direct response)") {
-    console.log(`    delegation: ${delegation.slice(0, 80)}`);
+
+  let stdout: string, stderr: string, exitCode: number;
+  try {
+    ({ stdout, stderr, exitCode } = await Promise.race([readOutput(), timeoutPromise]));
+  } catch (e) {
+    stdout = "";
+    stderr = String(e);
+    exitCode = -1;
+  }
+
+  if (exitCode !== 0) {
+    console.error(`  claude --print exited with code ${exitCode}`);
+    if (stderr.trim()) console.error(`  stderr: ${stderr.trim().slice(0, 200)}`);
+  }
+
+  // Read results from temp file
+  try {
+    const file = Bun.file(tmpFile);
+    if (await file.exists()) {
+      const text = await file.text();
+      return JSON.parse(text) as CategoryOutput;
+    }
+  } catch (e) {
+    console.error(`  Failed to parse results from ${tmpFile}: ${e}`);
+  }
+
+  // Fallback: try to parse JSON from stdout
+  try {
+    const jsonMatch = stdout.match(/\{[\s\S]*"category"[\s\S]*"results"[\s\S]*\}/);
+    if (jsonMatch) {
+      return JSON.parse(jsonMatch[0]) as CategoryOutput;
+    }
+  } catch {}
+
+  // Total failure — return empty results
+  return {
+    category: category.id,
+    results: Array.from({ length: category.testCount }, (_, i) => ({
+      num: i + 1,
+      tool: category.id,
+      style: styles[i] ?? "Unknown",
+      prompt: "N/A (claude instance failed)",
+      delegation: "N/A",
+      expected: "Test should run",
+      actual: `Claude instance failed (exit ${exitCode})`,
+      result: "FAIL" as const,
+    })),
+    produced_state: {},
+  };
+}
+
+// ─── State fallback: query Apple APIs directly ───
+
+async function fallbackState(categoryId: string, state: SharedState): Promise<Record<string, unknown>> {
+  try {
+    switch (categoryId) {
+      case "reminders_create": {
+        const r = await remindersGet({ list_name: state.mainList });
+        return { createdReminderTitles: r.reminders.map((x) => x.title) };
+      }
+      case "reminders_update": {
+        const r = await remindersGet({ list_name: state.mainList });
+        return { updatedReminderTitles: r.reminders.map((x) => x.title) };
+      }
+      case "reminders_move": {
+        const main = await remindersGet({ list_name: state.mainList });
+        const move = await remindersGet({ list_name: state.moveList });
+        return {
+          movedReminderTitles: move.reminders.map((x) => x.title),
+          remainingReminderTitle: main.reminders[0]?.title ?? "",
+        };
+      }
+      case "calendar_get_calendars": {
+        const c = await calendarGetCalendars();
+        const filtered = c.calendars.filter(
+          (n) => !["Siri Suggestions", "Found in Mail", "Birthdays"].includes(n),
+        );
+        return { calendarName: filtered[0] ?? c.calendars[0] ?? "" };
+      }
+      case "calendar_create_event": {
+        const now = new Date(state.todayISO);
+        const start = new Date(now); start.setDate(start.getDate() - 1);
+        const end = new Date(now); end.setDate(end.getDate() + 14);
+        const events = await calendarGetEvents({
+          start_date: start.toISOString(),
+          end_date: end.toISOString(),
+        });
+        return {
+          createdEventTitles: events.events
+            .filter((e) => e.title.startsWith("IntTest_"))
+            .map((e) => e.title),
+        };
+      }
+      case "calendar_update_event": {
+        const now = new Date(state.todayISO);
+        const start = new Date(now); start.setDate(start.getDate() - 1);
+        const end = new Date(now); end.setDate(end.getDate() + 14);
+        const events = await calendarGetEvents({
+          start_date: start.toISOString(),
+          end_date: end.toISOString(),
+        });
+        return {
+          updatedEventTitles: events.events
+            .filter((e) => e.title.startsWith("IntTest_"))
+            .map((e) => e.title),
+        };
+      }
+      default:
+        return {};
+    }
+  } catch (e) {
+    console.error(`  Fallback state query failed for ${categoryId}: ${e}`);
+    return {};
   }
 }
 
-async function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
+// ─── Update shared state from produced_state ───
+
+function updateState(state: SharedState, produced: Record<string, unknown>): void {
+  if (produced.createdReminderTitles !== undefined) {
+    state.createdReminderTitles = produced.createdReminderTitles as string[];
+  }
+  if (produced.updatedReminderTitles !== undefined) {
+    state.updatedReminderTitles = produced.updatedReminderTitles as string[];
+  }
+  if (produced.movedReminderTitles !== undefined) {
+    state.movedReminderTitles = produced.movedReminderTitles as string[];
+  }
+  if (produced.remainingReminderTitle !== undefined) {
+    state.remainingReminderTitle = produced.remainingReminderTitle as string;
+  }
+  if (produced.calendarName !== undefined) {
+    state.calendarName = produced.calendarName as string;
+  }
+  if (produced.createdEventTitles !== undefined) {
+    state.createdEventTitles = produced.createdEventTitles as string[];
+  }
+  if (produced.updatedEventTitles !== undefined) {
+    state.updatedEventTitles = produced.updatedEventTitles as string[];
+  }
 }
+
+// ─── Cleanup ───
+
+async function cleanup(ts: string, todayISO: string): Promise<void> {
+  console.log("\nCleaning up all IntTest_* data...");
+
+  // Clean up reminder lists
+  try {
+    const { lists } = await remindersGetLists();
+    for (const name of lists) {
+      if (name.startsWith("IntTest_")) {
+        try {
+          await remindersDeleteList({ name });
+          console.log(`  Deleted list: ${name}`);
+        } catch (e) {
+          console.error(`  Failed to delete list ${name}: ${e}`);
+        }
+      }
+    }
+  } catch (e) {
+    console.error(`  Failed to list reminders for cleanup: ${e}`);
+  }
+
+  // Clean up calendar events
+  try {
+    const now = new Date(todayISO);
+    const start = new Date(now); start.setDate(start.getDate() - 7);
+    const end = new Date(now); end.setDate(end.getDate() + 30);
+    const events = await calendarGetEvents({
+      start_date: start.toISOString(),
+      end_date: end.toISOString(),
+    });
+    for (const evt of events.events) {
+      if (evt.title.startsWith("IntTest_")) {
+        try {
+          const delResult = await calendarDeleteEvent({ title: evt.title, search_date: evt.start_date });
+          if (delResult.status === "error") {
+            console.error(`  Failed to delete event ${evt.title}: ${delResult.message}`);
+          } else {
+            console.log(`  Deleted event: ${evt.title}`);
+          }
+        } catch (e) {
+          console.error(`  Failed to delete event ${evt.title}: ${e}`);
+        }
+      }
+    }
+  } catch (e) {
+    console.error(`  Failed to clean up calendar events: ${e}`);
+  }
+
+  console.log("Cleanup complete.");
+}
+
+// ─── Report generation ───
+
+function generateReport(
+  runs: CategoryRun[],
+  state: SharedState,
+  totalDurationMs: number,
+): string {
+  const allResults: (TestResult & { categoryId: string })[] = [];
+  let globalNum = 0;
+  for (const run of runs) {
+    for (const r of run.results) {
+      globalNum++;
+      allResults.push({ ...r, num: globalNum, categoryId: run.category.id });
+    }
+  }
+
+  const passCount = allResults.filter((r) => r.result === "PASS").length;
+  const total = allResults.length;
+  const pct = total > 0 ? ((passCount / total) * 100).toFixed(1) : "0.0";
+
+  const now = new Date();
+  const humanTime = now.toLocaleString("en-US", {
+    month: "long", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
+
+  const bigBrainModel = process.env.MODEL_NAME || "anthropic/claude-sonnet-4-20250514";
+  const tinyAgentModel = process.env.TINY_AGENT_MODEL || "qwen/qwen3-1.7b";
+
+  const durationSec = (totalDurationMs / 1000).toFixed(0);
+
+  let md = `# Integration Test Results — ${humanTime}
+
+**BigBrain Model:** ${bigBrainModel}
+**TinyAgent Model:** ${tinyAgentModel}
+**Score: ${passCount}/${total} (${pct}%)**
+**Duration:** ${durationSec}s
+**Test runner:** claude --print (per-category isolation)
+
+## Results
+
+| # | Tool | Style | Prompt | Delegation | Expected | Actual | Result |
+|---|------|-------|--------|------------|----------|--------|--------|
+`;
+
+  for (const r of allResults) {
+    const prompt = r.prompt.replace(/\|/g, "\\|").slice(0, 80);
+    const delegation = r.delegation.replace(/\|/g, "\\|").slice(0, 80);
+    const expected = r.expected.replace(/\|/g, "\\|").slice(0, 60);
+    const actual = r.actual.replace(/\|/g, "\\|").slice(0, 60);
+    md += `| ${r.num} | ${r.tool} | ${r.style} | "${prompt}" | "${delegation}" | ${expected} | ${actual} | ${r.result} |\n`;
+  }
+
+  // Failures section
+  const failures = allResults.filter((r) => r.result === "FAIL");
+  md += "\n## Failures\n\n";
+
+  if (failures.length === 0) {
+    md += "None — all tests passed!\n";
+  } else {
+    for (const f of failures) {
+      md += `### Test ${f.num}: ${f.tool}
+- **Category:** ${f.categoryId}
+- **Prompt:** "${f.prompt}"
+- **Delegation:** "${f.delegation}"
+- **Style:** ${f.style}
+- **Expected:** ${f.expected}
+- **Actual:** ${f.actual}
+
+`;
+    }
+  }
+
+  // Style coverage
+  const styleCounts = new Map<string, { count: number; example: string }>();
+  for (const r of allResults) {
+    const existing = styleCounts.get(r.style);
+    if (existing) {
+      existing.count++;
+    } else {
+      styleCounts.set(r.style, { count: 1, example: r.prompt.slice(0, 80) });
+    }
+  }
+
+  md += "## Style Coverage\n\n";
+  md += "| Style | Count | Example Prompt |\n";
+  md += "|-------|-------|----------------|\n";
+  for (const style of STYLES) {
+    const entry = styleCounts.get(style);
+    if (entry) {
+      md += `| ${style} | ${entry.count} | "${entry.example}" |\n`;
+    } else {
+      md += `| ${style} | 0 | (not used) |\n`;
+    }
+  }
+
+  // Category breakdown
+  md += "\n## Category Breakdown\n\n";
+  md += "| Category | Tests | Passed | Rate | Duration |\n";
+  md += "|----------|-------|--------|------|----------|\n";
+  for (const run of runs) {
+    const passed = run.results.filter((r) => r.result === "PASS").length;
+    const rate = run.results.length > 0 ? ((passed / run.results.length) * 100).toFixed(0) : "0";
+    const dur = (run.durationMs / 1000).toFixed(0);
+    md += `| ${run.category.id} | ${run.results.length} | ${passed} | ${rate}% | ${dur}s |\n`;
+  }
+
+  // Summary
+  md += `\n## Summary\n\n`;
+  md += `Ran ${total} tests across ${runs.length} categories in ${durationSec} seconds. `;
+  md += `Score: ${passCount}/${total} (${pct}%). `;
+  if (failures.length === 0) {
+    md += "All tests passed.";
+  } else {
+    md += `${failures.length} failure(s) detected.`;
+  }
+  md += "\n";
+
+  return md;
+}
+
+// ─── Main ───
 
 async function main() {
-  const mainList = `IntTest_Main_${TS}`;
-  const moveList = `IntTest_Move_${TS}`;
+  const startTime = Date.now();
+  const ts = String(Date.now());
+  const todayISO = new Date().toISOString().split("T")[0]!;
 
-  // ─── GROUP 1: reminders_get_lists (3 tests) ───
-  console.log("\n--- Group 1: reminders_get_lists ---");
+  console.log("=== Integration Test Runner ===\n");
 
-  const g1Prompts = [
-    "Show me all my reminder lists",
-    "What lists do I have?",
-    "Can you list my reminders lists?",
-  ];
+  // Preflight
+  console.log("Preflight checks...");
+  const appOk = await checkApp();
+  if (!appOk) {
+    console.error("ERROR: App not running on port 3000. Start it with: bun src/index.ts");
+    process.exit(1);
+  }
+  console.log("  App: OK");
 
-  for (const prompt of g1Prompts) {
-    await sleep(1000);
-    const resp = await sendWsMessage(prompt);
-    const delegation = await getLastDelegation();
-    const pass = resp.text.includes(mainList);
-    record(
-      "reminders_get_lists",
-      prompt,
-      delegation,
-      `Response mentions ${mainList}`,
-      resp.text.includes(mainList)
-        ? `Response mentions ${mainList}`
-        : `Response: ${resp.text.slice(0, 100)}`,
-      pass,
-    );
+  const lmOk = await checkLmStudio();
+  if (!lmOk) {
+    console.error("ERROR: LM Studio not reachable. Start it and load a model.");
+    process.exit(1);
+  }
+  console.log("  LM Studio: OK");
+
+  // Initialize shared state
+  const state: SharedState = {
+    ts,
+    mainList: `IntTest_Main_${ts}`,
+    moveList: `IntTest_Move_${ts}`,
+    todayISO,
+    createdReminderTitles: [],
+    updatedReminderTitles: [],
+    movedReminderTitles: [],
+    remainingReminderTitle: "",
+    calendarName: "",
+    createdEventTitles: [],
+    updatedEventTitles: [],
+  };
+
+  // Setup
+  await setup(ts);
+
+  // Assign styles to categories
+  const styleMap = assignStyles(CATEGORIES);
+
+  // Run categories sequentially
+  const runs: CategoryRun[] = [];
+
+  try {
+    for (const category of CATEGORIES) {
+      console.log(`\n--- ${category.id} (${category.testCount} tests) ---`);
+      console.log(`  ${category.description}`);
+
+      const catStart = Date.now();
+
+      // Pre-setup if needed
+      await preCategorySetup(category.id, state);
+
+      const styles = styleMap.get(category.id) ?? [];
+
+      try {
+        const output = await runCategory(category, state, styles, ts);
+
+        // Log results summary
+        const passed = output.results.filter((r) => r.result === "PASS").length;
+        console.log(`  Results: ${passed}/${output.results.length} passed`);
+
+        // Update state from produced_state
+        if (output.produced_state && Object.keys(output.produced_state).length > 0) {
+          updateState(state, output.produced_state);
+          console.log(`  State updated: ${Object.keys(output.produced_state).join(", ")}`);
+        } else {
+          // Fallback: query APIs directly for state-producing categories
+          const stateProducers = [
+            "reminders_create", "reminders_update", "reminders_move",
+            "calendar_get_calendars", "calendar_create_event", "calendar_update_event",
+          ];
+          if (stateProducers.includes(category.id)) {
+            console.log("  No produced_state, using fallback...");
+            const fb = await fallbackState(category.id, state);
+            if (Object.keys(fb).length > 0) {
+              updateState(state, fb);
+              console.log(`  Fallback state: ${Object.keys(fb).join(", ")}`);
+            }
+          }
+        }
+
+        runs.push({
+          category,
+          results: output.results,
+          durationMs: Date.now() - catStart,
+        });
+      } catch (e) {
+        console.error(`  CATEGORY FAILED: ${e}`);
+
+        // Mark all tests as failed
+        runs.push({
+          category,
+          results: Array.from({ length: category.testCount }, (_, i) => ({
+            num: i + 1,
+            tool: category.id,
+            style: styles[i] ?? "Unknown",
+            prompt: "N/A (category error)",
+            delegation: "N/A",
+            expected: "Test should run",
+            actual: `Error: ${String(e).slice(0, 100)}`,
+            result: "FAIL" as const,
+          })),
+          durationMs: Date.now() - catStart,
+          error: String(e),
+        });
+
+        // Still try fallback state
+        const fb = await fallbackState(category.id, state);
+        if (Object.keys(fb).length > 0) updateState(state, fb);
+      }
+    }
+  } finally {
+    // Cleanup always runs
+    await cleanup(ts, todayISO);
+
+    // Clean up temp files
+    for (const cat of CATEGORIES) {
+      const tmpFile = join(TMP_DIR, `inttest_${ts}_${cat.id}.json`);
+      try {
+        const f = Bun.file(tmpFile);
+        if (await f.exists()) await import("fs/promises").then((fs) => fs.unlink(tmpFile));
+      } catch {}
+    }
   }
 
-  // ─── GROUP 2: reminders_create_list (3 tests) ───
-  console.log("\n--- Group 2: reminders_create_list ---");
+  // Generate report
+  const totalDuration = Date.now() - startTime;
+  const report = generateReport(runs, state, totalDuration);
 
-  const createListTests = [
-    { prompt: `Create a new list called IntTest_Alpha_${TS}`, name: `IntTest_Alpha_${TS}` },
-    { prompt: `Make me a reminder list named IntTest_Beta_${TS}`, name: `IntTest_Beta_${TS}` },
-    { prompt: `I need a new list: IntTest_Gamma_${TS}`, name: `IntTest_Gamma_${TS}` },
-  ];
+  // Write report
+  const isoTs = new Date().toISOString().replace(/:/g, "-").split(".")[0]!;
+  const reportPath = join(RESULTS_DIR, `${isoTs}.md`);
+  await Bun.write(reportPath, report);
+  console.log(`\nReport written to: ${reportPath}`);
 
-  for (const t of createListTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const lists = await remindersGetLists();
-    const pass = lists.lists.includes(t.name);
-    record(
-      "reminders_create_list",
-      t.prompt,
-      delegation,
-      `List ${t.name} exists`,
-      pass ? `List ${t.name} exists` : `List not found. Available: ${lists.lists.join(", ")}`,
-      pass,
-    );
-  }
-
-  // ─── GROUP 3: reminders_create (4 tests) ───
-  console.log("\n--- Group 3: reminders_create ---");
-
-  const createTests = [
-    { prompt: `Add a reminder to buy groceries in my ${mainList} list`, title: "buy groceries" },
-    { prompt: `Remind me to call the dentist in ${mainList}, it's high priority`, title: "call the dentist" },
-    { prompt: `Create a reminder in ${mainList}: finish the report, due tomorrow, notes: include Q4 figures`, title: "finish the report" },
-    { prompt: `Put 'water the plants' on my ${mainList} list`, title: "water the plants" },
-  ];
-
-  for (const t of createTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const reminders = await remindersGet({ list_name: mainList });
-    const found = reminders.reminders.some(
-      (r) => r.title.toLowerCase().includes(t.title.toLowerCase()),
-    );
-    record(
-      "reminders_create",
-      t.prompt,
-      delegation,
-      `Reminder matching '${t.title}' exists in ${mainList}`,
-      found
-        ? `Reminder '${t.title}' found`
-        : `Not found. Reminders: ${reminders.reminders.map((r) => r.title).join(", ")}`,
-      found,
-    );
-  }
-
-  // ─── GROUP 4: reminders_get (3 tests) ───
-  console.log("\n--- Group 4: reminders_get ---");
-
-  const g4Prompts = [
-    `Show me the reminders in ${mainList}`,
-    `What's on my ${mainList} list?`,
-    `List all reminders in ${mainList}`,
-  ];
-
-  for (const prompt of g4Prompts) {
-    await sleep(1000);
-    const resp = await sendWsMessage(prompt);
-    const delegation = await getLastDelegation();
-    // Check that at least one of our created reminders is mentioned
-    const mentionsAny = ["groceries", "dentist", "report", "plants"].some((kw) =>
-      resp.text.toLowerCase().includes(kw),
-    );
-    record(
-      "reminders_get",
-      prompt,
-      delegation,
-      "Response mentions created reminders",
-      mentionsAny
-        ? "Response mentions reminders"
-        : `Response: ${resp.text.slice(0, 100)}`,
-      mentionsAny,
-    );
-  }
-
-  // ─── GROUP 5: reminders_update (3 tests) ───
-  console.log("\n--- Group 5: reminders_update ---");
-
-  // 5.1: Rename
-  await sleep(1000);
-  await sendWsMessage(`Rename the 'buy groceries' reminder in ${mainList} to 'buy organic groceries'`);
-  let delegation = await getLastDelegation();
-  let reminders = await remindersGet({ list_name: mainList });
-  let found = reminders.reminders.some((r) => r.title.toLowerCase().includes("organic"));
-  record(
-    "reminders_update",
-    `Rename the 'buy groceries' reminder in ${mainList} to 'buy organic groceries'`,
-    delegation,
-    "Reminder renamed to 'buy organic groceries'",
-    found
-      ? "Reminder 'buy organic groceries' found"
-      : `Titles: ${reminders.reminders.map((r) => r.title).join(", ")}`,
-    found,
-  );
-
-  // 5.2: Add note
-  await sleep(1000);
-  await sendWsMessage(`Add a note to the 'call the dentist' reminder in ${mainList}: ask about cleaning`);
-  delegation = await getLastDelegation();
-  reminders = await remindersGet({ list_name: mainList });
-  const dentist = reminders.reminders.find((r) =>
-    r.title.toLowerCase().includes("dentist"),
-  );
-  const noteUpdated = dentist?.notes?.toLowerCase().includes("cleaning") ?? false;
-  record(
-    "reminders_update",
-    `Add a note to the 'call the dentist' reminder in ${mainList}: ask about cleaning`,
-    delegation,
-    "Note contains 'cleaning'",
-    noteUpdated
-      ? `Notes: ${dentist?.notes}`
-      : `Notes: ${dentist?.notes ?? "not found"}`,
-    noteUpdated,
-  );
-
-  // 5.3: Change priority
-  await sleep(1000);
-  await sendWsMessage(`Change the priority of 'water the plants' in ${mainList} to urgent`);
-  delegation = await getLastDelegation();
-  reminders = await remindersGet({ list_name: mainList });
-  const plants = reminders.reminders.find((r) =>
-    r.title.toLowerCase().includes("plants"),
-  );
-  const priorityUpdated = plants?.priority === "1";
-  record(
-    "reminders_update",
-    `Change the priority of 'water the plants' in ${mainList} to urgent`,
-    delegation,
-    "Priority is 1 (urgent)",
-    `Priority: ${plants?.priority ?? "not found"}`,
-    priorityUpdated,
-  );
-
-  // ─── GROUP 6: reminders_move (3 tests) ───
-  console.log("\n--- Group 6: reminders_move ---");
-
-  const moveTests = [
-    { prompt: `Move the 'buy organic groceries' reminder to ${moveList}`, title: "organic groceries" },
-    { prompt: `Transfer 'finish the report' to the ${moveList} list`, title: "finish the report" },
-    { prompt: `Put the 'call the dentist' reminder in ${moveList} instead`, title: "dentist" },
-  ];
-
-  for (const t of moveTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const moveReminders = await remindersGet({ list_name: moveList });
-    const inMove = moveReminders.reminders.some((r) =>
-      r.title.toLowerCase().includes(t.title.toLowerCase()),
-    );
-    const mainReminders = await remindersGet({ list_name: mainList });
-    const inMain = mainReminders.reminders.some((r) =>
-      r.title.toLowerCase().includes(t.title.toLowerCase()),
-    );
-    const pass = inMove && !inMain;
-    record(
-      "reminders_move",
-      t.prompt,
-      delegation,
-      `Reminder in ${moveList}, not in ${mainList}`,
-      pass
-        ? `Moved successfully`
-        : `In move list: ${inMove}, in main list: ${inMain}`,
-      pass,
-    );
-  }
-
-  // ─── GROUP 7: reminders_complete (3 tests) ───
-  console.log("\n--- Group 7: reminders_complete ---");
-
-  const completeTests = [
-    { prompt: "Mark 'buy organic groceries' as done", title: "organic groceries" },
-    { prompt: "I finished 'finish the report'", title: "finish the report" },
-    { prompt: "Complete the 'call the dentist' reminder", title: "dentist" },
-  ];
-
-  for (const t of completeTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const incomplete = await remindersGet({ list_name: moveList, completed: false });
-    const notInIncomplete = !incomplete.reminders.some((r) =>
-      r.title.toLowerCase().includes(t.title.toLowerCase()),
-    );
-    record(
-      "reminders_complete",
-      t.prompt,
-      delegation,
-      `Reminder no longer in incomplete list`,
-      notInIncomplete
-        ? "Completed successfully"
-        : `Still in incomplete list`,
-      notInIncomplete,
-    );
-  }
-
-  // ─── GROUP 8: reminders_delete (3 tests) ───
-  console.log("\n--- Group 8: reminders_delete ---");
-
-  // Create throwaway reminders first
-  await remindersCreate({ title: "IntTest_trash_one", list_name: mainList });
-  await remindersCreate({ title: "IntTest_trash_two", list_name: mainList });
-  await sleep(500);
-
-  const deleteTests = [
-    { prompt: `Delete the 'water the plants' reminder from ${mainList}`, title: "water the plants" },
-    { prompt: `Remove 'IntTest_trash_one' from my ${mainList} list`, title: "IntTest_trash_one" },
-    { prompt: `Get rid of the 'IntTest_trash_two' reminder in ${mainList}`, title: "IntTest_trash_two" },
-  ];
-
-  for (const t of deleteTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const afterDelete = await remindersGet({ list_name: mainList });
-    const gone = !afterDelete.reminders.some((r) =>
-      r.title.toLowerCase().includes(t.title.toLowerCase()),
-    );
-    record(
-      "reminders_delete",
-      t.prompt,
-      delegation,
-      `Reminder '${t.title}' no longer exists`,
-      gone ? "Deleted successfully" : "Still exists in list",
-      gone,
-    );
-  }
-
-  // ─── GROUP 9: reminders_delete_list (3 tests) ───
-  console.log("\n--- Group 9: reminders_delete_list ---");
-
-  const deleteListTests = [
-    { prompt: `Delete the IntTest_Alpha_${TS} list`, name: `IntTest_Alpha_${TS}` },
-    { prompt: `Remove my IntTest_Beta_${TS} list`, name: `IntTest_Beta_${TS}` },
-    { prompt: `Get rid of the list called IntTest_Gamma_${TS}`, name: `IntTest_Gamma_${TS}` },
-  ];
-
-  for (const t of deleteListTests) {
-    await sleep(1000);
-    await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    const lists = await remindersGetLists();
-    const gone = !lists.lists.includes(t.name);
-    record(
-      "reminders_delete_list",
-      t.prompt,
-      delegation,
-      `List ${t.name} no longer exists`,
-      gone ? "Deleted successfully" : "Still exists",
-      gone,
-    );
-  }
-
-  // ─── GROUP 10: Direct responses — no delegation (3 tests) ───
-  console.log("\n--- Group 10: Direct responses (no delegation) ---");
-
-  // Snapshot lists before these tests
-  const listsBefore = await remindersGetLists();
-
-  const directTests = [
-    { prompt: "Hey there, how's it going?", label: "greeting" },
-    { prompt: "What's the weather like today?", label: "out-of-scope" },
-    { prompt: "What kind of things can you help me with?", label: "capabilities" },
-  ];
-
-  for (const t of directTests) {
-    await sleep(1000);
-    const resp = await sendWsMessage(t.prompt);
-    const delegation = await getLastDelegation();
-    // Should get a text response, not an error, and should not mention creating/deleting
-    const isError = resp.type === "error";
-    const mentionsAction = /created|deleted|moved|completed|updated|added/i.test(resp.text);
-    const pass = !isError && !mentionsAction;
-    record(
-      "direct_response",
-      t.prompt,
-      delegation,
-      `Direct text reply, no tool actions (${t.label})`,
-      pass
-        ? "Responded directly without tool actions"
-        : isError
-          ? `Error: ${resp.text.slice(0, 100)}`
-          : `Response mentions actions: ${resp.text.slice(0, 100)}`,
-      pass,
-    );
-  }
-
-  // Verify no lists were created/deleted during direct response tests
-  const listsAfter = await remindersGetLists();
-  const listsUnchanged =
-    listsBefore.lists.length === listsAfter.lists.length &&
-    listsBefore.lists.every((l) => listsAfter.lists.includes(l));
-  if (!listsUnchanged) {
-    console.log("  WARNING: Lists changed during direct response tests!");
-  }
-
-  // ─── OUTPUT RESULTS ───
-  console.log("\n\n=== RESULTS JSON ===");
-  console.log(JSON.stringify(results));
+  // Print summary
+  const allResults = runs.flatMap((r) => r.results);
+  const passCount = allResults.filter((r) => r.result === "PASS").length;
+  const total = allResults.length;
+  const finalPct = total > 0 ? ((passCount / total) * 100).toFixed(1) : "0.0";
+  console.log(`\nFinal score: ${passCount}/${total} (${finalPct}%)`);
 }
 
 main().catch((err) => {

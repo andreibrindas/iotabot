@@ -34,9 +34,9 @@ if ! curl -s --max-time 3 "${TINY_AGENT_BASE_URL}/models" > /dev/null 2>&1; then
   exit 1
 fi
 
-echo "App is running. TinyAgent is reachable. Starting integration tests via Claude Code..."
+echo "App is running. TinyAgent is reachable. Starting integration tests..."
 echo ""
 
-# Run tests via Claude Code
+# Run the orchestration scaffolding
 cd "$PROJECT_DIR"
-claude --dangerously-skip-permissions "$(cat benchmark/integration-test.md)"
+bun benchmark/integration-runner.ts
